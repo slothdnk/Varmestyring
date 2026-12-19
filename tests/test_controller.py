@@ -414,3 +414,164 @@ def test_smart_morning_preheat_respects_day_comfort_guardrail() -> None:
 
     assert decision.price.preheat_active is True
     assert decision.price_offset == 0.0
+
+
+def _make_directional_wind_forecast(
+    start: datetime,
+    *,
+    temp_c: float,
+    wind_ms: float,
+    wind_dir_deg: float,
+    hours: int = 12,
+) -> list[WeatherPoint]:
+    return [
+        WeatherPoint(
+            timestamp=start + timedelta(hours=h),
+            temperature_c=temp_c,
+            wind_speed_ms=wind_ms,
+            wind_direction_deg=wind_dir_deg,
+            solar_radiation_wm2=0.0,
+        )
+        for h in range(hours)
+    ]
+
+
+def test_south_wind_exposure_amplifies_wind_compensation() -> None:
+    cfg = ControllerConfig(
+        target_temperature=22.0,
+        wind_gain=0.10,
+        exposed_wind_direction_deg=180.0,
+        exposed_wind_half_width_deg=45.0,
+        exposed_wind_multiplier=1.6,
+        enable_price_optimization=False,
+    )
+
+    south_dec = evaluate_control(
+        now=BASE_TIME,
+        indoor_temperature=22.0,
+        config=cfg,
+        state=ControllerState(),
+        forecast=_make_directional_wind_forecast(
+            BASE_TIME, temp_c=2.0, wind_ms=10.0, wind_dir_deg=180.0
+        ),
+        prices=[],
+    )
+    north_dec = evaluate_control(
+        now=BASE_TIME,
+        indoor_temperature=22.0,
+        config=cfg,
+        state=ControllerState(),
+        forecast=_make_directional_wind_forecast(
+            BASE_TIME, temp_c=2.0, wind_ms=10.0, wind_dir_deg=0.0
+        ),
+        prices=[],
+    )
+    se_dec = evaluate_control(
+        now=BASE_TIME,
+        indoor_temperature=22.0,
+        config=cfg,
+        state=ControllerState(),
+        forecast=_make_directional_wind_forecast(
+            BASE_TIME, temp_c=2.0, wind_ms=10.0, wind_dir_deg=135.0
+        ),
+        prices=[],
+    )
+
+    assert south_dec.weather.wind_dir_cardinal == "S"
+    assert south_dec.weather.exposed_wind_factor == pytest.approx(1.0)
+    assert north_dec.weather.wind_dir_cardinal == "N"
+    assert north_dec.weather.exposed_wind_factor == pytest.approx(0.0)
+    assert south_dec.wind_offset == pytest.approx(north_dec.wind_offset * 1.6, abs=0.02)
+    assert se_dec.weather.exposed_wind_factor > 0.6
+    assert se_dec.wind_offset > north_dec.wind_offset
+
+
+def test_adaptive_learner_tunes_south_wind_multiplier_from_actual_data() -> None:
+    cfg = ControllerConfig(
+        target_temperature=22.0,
+        wind_gain=0.10,
+        exposed_wind_direction_deg=180.0,
+        exposed_wind_half_width_deg=45.0,
+        exposed_wind_multiplier=1.6,
+        enable_adaptive_learning=True,
+        enable_price_optimization=False,
+    )
+    state = ControllerState()
+    forecast = _make_directional_wind_forecast(
+        BASE_TIME, temp_c=2.0, wind_ms=11.0, wind_dir_deg=185.0, hours=24
+    )
+
+    # First 1.5 hours (6 ticks of 15 min) wait for steady-target settling
+    for step in range(6):
+        now = BASE_TIME + timedelta(minutes=step * 15)
+        evaluate_control(
+            now=now,
+            indoor_temperature=21.2,  # house still cooling under southerly gale
+            config=cfg,
+            state=state,
+            forecast=forecast,
+            prices=[],
+            allow_learning=True,
+        )
+    assert state.exposed_wind_samples == 0
+
+    # Next 4 hours (16 ticks) of steady target under southerly gale -> multiplier adapts upward
+    last_dec = None
+    for step in range(6, 22):
+        now = BASE_TIME + timedelta(minutes=step * 15)
+        last_dec = evaluate_control(
+            now=now,
+            indoor_temperature=21.2,
+            config=cfg,
+            state=state,
+            forecast=forecast,
+            prices=[],
+            allow_learning=True,
+        )
+
+    assert state.exposed_wind_samples == 16
+    assert state.learned_exposed_wind_multiplier is not None
+    assert state.learned_exposed_wind_multiplier > 1.75
+    assert last_dec is not None
+    assert last_dec.weather.effective_exposed_wind_multiplier > 1.75
+
+    # Now if the house runs too warm under southerly wind, multiplier dials back down
+    peak_mult = state.learned_exposed_wind_multiplier
+    for step in range(22, 34):
+        now = BASE_TIME + timedelta(minutes=step * 15)
+        evaluate_control(
+            now=now,
+            indoor_temperature=22.8,  # overheating -> overcompensating!
+            config=cfg,
+            state=state,
+            forecast=forecast,
+            prices=[],
+            allow_learning=True,
+        )
+    assert state.learned_exposed_wind_multiplier < peak_mult
+
+
+def test_adaptive_learner_skips_when_dry_run_or_after_setback_change() -> None:
+    cfg = ControllerConfig(
+        target_temperature=22.0,
+        enable_adaptive_learning=True,
+        enable_price_optimization=False,
+    )
+    state = ControllerState()
+    forecast = _make_directional_wind_forecast(
+        BASE_TIME, temp_c=1.0, wind_ms=11.0, wind_dir_deg=180.0, hours=24
+    )
+
+    for step in range(16):
+        now = BASE_TIME + timedelta(minutes=step * 15)
+        evaluate_control(
+            now=now,
+            indoor_temperature=21.0,
+            config=cfg,
+            state=state,
+            forecast=forecast,
+            prices=[],
+            allow_learning=False,  # dry run -> must not mutate learned parameters
+        )
+    assert state.exposed_wind_samples == 0
+    assert state.learned_exposed_wind_multiplier is None

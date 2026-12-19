@@ -46,6 +46,14 @@ async def async_setup_entry(
                 icon="mdi:cash-clock",
                 attr_name="price_optimization",
             ),
+            VarmestyringToggleSwitch(
+                coordinator=coordinator,
+                entry=entry,
+                key="adaptive_learning",
+                name="Adaptive weather learning",
+                icon="mdi:brain",
+                attr_name="adaptive_learning",
+            ),
         ]
     )
 

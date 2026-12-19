@@ -13,6 +13,7 @@ from homeassistant.const import STATE_OFF, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
@@ -25,7 +26,11 @@ from .const import (
     CONF_DEADBAND,
     CONF_DRY_RUN,
     CONF_EMITTER_PROFILE,
+    CONF_ENABLE_ADAPTIVE_LEARNING,
     CONF_ENABLE_PRICE_OPT,
+    CONF_EXPOSED_WIND_DIR,
+    CONF_EXPOSED_WIND_HALF_WIDTH,
+    CONF_EXPOSED_WIND_MULTIPLIER,
     CONF_FORECAST_GAIN,
     CONF_INDOOR_SENSORS,
     CONF_KI,
@@ -61,6 +66,9 @@ from .const import (
     DEFAULT_DAY_TARGET_TEMP,
     DEFAULT_DEADBAND,
     DEFAULT_EMITTER_PROFILE,
+    DEFAULT_EXPOSED_WIND_DIR,
+    DEFAULT_EXPOSED_WIND_HALF_WIDTH,
+    DEFAULT_EXPOSED_WIND_MULTIPLIER,
     DEFAULT_MAX_CLIMATE_SETPOINT,
     DEFAULT_MAX_CURVE,
     DEFAULT_MIN_CLIMATE_SETPOINT,
@@ -109,6 +117,11 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
         self._price_client = EnergiDataServiceClient(self._async_get_json)
 
         self.controller_state = ControllerState()
+        self._store: Store[dict[str, Any]] = Store(
+            hass, 1, f"{DOMAIN}.{entry.entry_id}"
+        )
+        self._state_loaded: bool = False
+        self._last_saved_learning_sig: tuple[Any, ...] | None = None
         self._cached_forecast: list[WeatherPoint] = []
         self._forecast_updated_at: datetime | None = None
         self._cached_prices: list[PricePoint] = []
@@ -119,6 +132,9 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
         self.dry_run: bool = bool(self._get_opt(CONF_DRY_RUN, True))
         self.price_optimization: bool = bool(
             self._get_opt(CONF_ENABLE_PRICE_OPT, self.price_area != PRICE_AREA_NONE)
+        )
+        self.adaptive_learning: bool = bool(
+            self._get_opt(CONF_ENABLE_ADAPTIVE_LEARNING, True)
         )
         self.target_temperature: float = float(
             self._get_opt(CONF_TARGET_TEMP, DEFAULT_TARGET_TEMP)
@@ -205,6 +221,20 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
                 self._get_opt(CONF_SOLAR_GAIN, preset[CONF_SOLAR_GAIN])
             ),
             wind_gain=float(self._get_opt(CONF_WIND_GAIN, preset[CONF_WIND_GAIN])),
+            exposed_wind_direction_deg=float(
+                self._get_opt(CONF_EXPOSED_WIND_DIR, DEFAULT_EXPOSED_WIND_DIR)
+            ),
+            exposed_wind_half_width_deg=float(
+                self._get_opt(
+                    CONF_EXPOSED_WIND_HALF_WIDTH, DEFAULT_EXPOSED_WIND_HALF_WIDTH
+                )
+            ),
+            exposed_wind_multiplier=float(
+                self._get_opt(
+                    CONF_EXPOSED_WIND_MULTIPLIER, DEFAULT_EXPOSED_WIND_MULTIPLIER
+                )
+            ),
+            enable_adaptive_learning=self.adaptive_learning,
             price_boost_max=float(
                 self._get_opt(CONF_PRICE_BOOST_MAX, preset[CONF_PRICE_BOOST_MAX])
             ),
@@ -415,6 +445,76 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
         )
         return True
 
+    async def _async_load_learned_state(self) -> None:
+        """Load persisted adaptive weather gains from HA storage once on startup."""
+        if self._state_loaded:
+            return
+        self._state_loaded = True
+        try:
+            saved = await self._store.async_load()
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Could not load Varmestyring learned state: %s", err)
+            return
+        if not isinstance(saved, dict):
+            return
+        st = self.controller_state
+        if saved.get("learned_wind_gain") is not None:
+            st.learned_wind_gain = float(saved["learned_wind_gain"])
+        if saved.get("learned_exposed_wind_multiplier") is not None:
+            st.learned_exposed_wind_multiplier = float(
+                saved["learned_exposed_wind_multiplier"]
+            )
+        if saved.get("learned_solar_gain") is not None:
+            st.learned_solar_gain = float(saved["learned_solar_gain"])
+        st.exposed_wind_samples = int(saved.get("exposed_wind_samples", 0))
+        st.baseline_wind_samples = int(saved.get("baseline_wind_samples", 0))
+        st.solar_samples = int(saved.get("solar_samples", 0))
+        self._last_saved_learning_sig = self._learning_signature()
+        _LOGGER.debug("Loaded persisted Varmestyring learned weather state: %s", saved)
+
+    def _learning_signature(self) -> tuple[Any, ...]:
+        st = self.controller_state
+        return (
+            st.learned_wind_gain,
+            st.learned_exposed_wind_multiplier,
+            st.learned_solar_gain,
+            st.exposed_wind_samples,
+            st.baseline_wind_samples,
+            st.solar_samples,
+        )
+
+    async def _async_save_learned_state(self) -> None:
+        """Persist adaptive weather gains when they change."""
+        sig = self._learning_signature()
+        if sig == self._last_saved_learning_sig:
+            return
+        st = self.controller_state
+        payload = {
+            "learned_wind_gain": st.learned_wind_gain,
+            "learned_exposed_wind_multiplier": st.learned_exposed_wind_multiplier,
+            "learned_solar_gain": st.learned_solar_gain,
+            "exposed_wind_samples": st.exposed_wind_samples,
+            "baseline_wind_samples": st.baseline_wind_samples,
+            "solar_samples": st.solar_samples,
+        }
+        try:
+            await self._store.async_save(payload)
+            self._last_saved_learning_sig = sig
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Could not save Varmestyring learned state: %s", err)
+
+    async def async_reset_learned_weather(self) -> None:
+        """Reset all adaptively learned weather gains back to configured defaults."""
+        st = self.controller_state
+        st.learned_wind_gain = None
+        st.learned_exposed_wind_multiplier = None
+        st.learned_solar_gain = None
+        st.exposed_wind_samples = 0
+        st.baseline_wind_samples = 0
+        st.solar_samples = 0
+        await self._async_save_learned_state()
+        await self.async_request_refresh()
+
     async def async_force_recalculate(self) -> None:
         """Immediately refresh weather/prices and run a control evaluation."""
         self._forecast_updated_at = None
@@ -423,6 +523,7 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
 
     async def _async_update_data(self) -> ControlDecision | None:
         """Fetch latest data, evaluate control law, and optionally apply to Vaillant."""
+        await self._async_load_learned_state()
         now = datetime.now(timezone.utc)
         forecast = await self._async_refresh_dmi(now)
         prices = await self._async_refresh_prices(now)
@@ -447,7 +548,9 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             prices=prices,
             measured_outdoor_temp=outdoor_temp,
             next_heating_start=next_heating_start,
+            allow_learning=(self.enabled and not self.dry_run),
         )
+        await self._async_save_learned_state()
 
         if self.enabled and not self.dry_run and decision.should_write:
             await self._async_apply_to_vaillant(decision, now)

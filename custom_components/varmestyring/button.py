@@ -18,7 +18,12 @@ async def async_setup_entry(
 ) -> None:
     """Set up Varmestyring button entities."""
     coordinator: VarmestyringCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([VarmestyringRecalculateButton(coordinator, entry)])
+    async_add_entities(
+        [
+            VarmestyringRecalculateButton(coordinator, entry),
+            VarmestyringResetLearnedButton(coordinator, entry),
+        ]
+    )
 
 
 class VarmestyringRecalculateButton(ButtonEntity):
@@ -39,3 +44,23 @@ class VarmestyringRecalculateButton(ButtonEntity):
     async def async_press(self) -> None:
         """Handle button press."""
         await self._coordinator.async_force_recalculate()
+
+
+class VarmestyringResetLearnedButton(ButtonEntity):
+    """Button to reset adaptively learned wind/solar weather gains."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Reset learned weather gains"
+    _attr_translation_key = "reset_learned_weather"
+    _attr_icon = "mdi:restore"
+
+    def __init__(
+        self, coordinator: VarmestyringCoordinator, entry: ConfigEntry
+    ) -> None:
+        self._coordinator = coordinator
+        self._attr_unique_id = f"{entry.entry_id}_reset_learned_weather"
+        self._attr_device_info = coordinator.device_info
+
+    async def async_press(self) -> None:
+        """Handle button press."""
+        await self._coordinator.async_reset_learned_weather()

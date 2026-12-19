@@ -53,6 +53,9 @@
           "forecast_gain": "Udetemperatur-trend forstærkning",
           "solar_gain": "Solindstråling-kompensation",
           "wind_gain": "Vindkølings-kompensation",
+          "exposed_wind_direction": "Udsat vindretning for huset (180° = Syd)",
+          "exposed_wind_half_width": "Vindsektor bredde (± grader)",
+          "exposed_wind_multiplier": "Startfaktor for udsat vindretning",
           "price_boost_max": "Maks. forvarmning ved lav elpris (°C)",
           "price_cut_max": "Maks. sænkning ved høj elpris (°C)",
           "comfort_band": "Komfortgrænse for elpris-styring (°C)",
@@ -100,10 +103,12 @@
     "switch": {
       "enabled": { "name": "Aktiv styring" },
       "dry_run": { "name": "Prøvekørsel (Dry Run)" },
-      "price_optimization": { "name": "Elpris-optimering" }
+      "price_optimization": { "name": "Elpris-optimering" },
+      "adaptive_learning": { "name": "Adaptiv vejrlæring" }
     },
     "button": {
-      "force_recalculate": { "name": "Genberegn nu" }
+      "force_recalculate": { "name": "Genberegn nu" },
+      "reset_learned_weather": { "name": "Nulstil indlærte vejrfaktorer" }
     }
   }
 }

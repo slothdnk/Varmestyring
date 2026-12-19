@@ -51,6 +51,10 @@ CONF_DEADBAND = "deadband"
 CONF_FORECAST_GAIN = "forecast_gain"
 CONF_SOLAR_GAIN = "solar_gain"
 CONF_WIND_GAIN = "wind_gain"
+CONF_EXPOSED_WIND_DIR = "exposed_wind_direction"
+CONF_EXPOSED_WIND_HALF_WIDTH = "exposed_wind_half_width"
+CONF_EXPOSED_WIND_MULTIPLIER = "exposed_wind_multiplier"
+CONF_ENABLE_ADAPTIVE_LEARNING = "enable_adaptive_learning"
 CONF_PRICE_BOOST_MAX = "price_boost_max"
 CONF_PRICE_CUT_MAX = "price_cut_max"
 CONF_COMFORT_BAND = "comfort_band"
@@ -79,6 +83,9 @@ DEFAULT_DEADBAND = 0.15  # °C
 DEFAULT_COMFORT_BAND = 0.8  # °C max deviation before price shifting backs off
 DEFAULT_SOLAR_THRESHOLD_WM2 = 120.0
 DEFAULT_WIND_THRESHOLD_MS = 4.0
+DEFAULT_EXPOSED_WIND_DIR = 180.0  # South (degrees clockwise from North)
+DEFAULT_EXPOSED_WIND_HALF_WIDTH = 45.0  # +/- 45 deg (135° SE to 225° SW)
+DEFAULT_EXPOSED_WIND_MULTIPLIER = 1.6  # Initial extra chill factor for exposed direction
 
 # Emitter profile tuning presets
 EMITTER_PRESETS: dict[str, dict[str, float]] = {

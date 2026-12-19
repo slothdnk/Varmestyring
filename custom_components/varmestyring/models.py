@@ -13,6 +13,7 @@ class WeatherPoint:
     timestamp: datetime
     temperature_c: float
     wind_speed_ms: float | None = None
+    wind_direction_deg: float | None = None
     solar_radiation_wm2: float | None = None
 
 
@@ -43,6 +44,10 @@ class ControllerConfig:
     forecast_gain: float = 0.20
     solar_gain: float = 0.75
     wind_gain: float = 0.10
+    exposed_wind_direction_deg: float = 180.0
+    exposed_wind_half_width_deg: float = 45.0
+    exposed_wind_multiplier: float = 1.6
+    enable_adaptive_learning: bool = True
     price_boost_max: float = 0.9
     price_cut_max: float = 1.2
     comfort_band: float = 0.8
@@ -64,6 +69,15 @@ class ControllerState:
     last_eval_time: datetime | None = None
     last_write_time: datetime | None = None
     last_written_setpoint: float | None = None
+    last_effective_target: float | None = None
+    last_target_change_time: datetime | None = None
+    # Online adaptively learned weather parameters (persisted across HA restarts)
+    learned_wind_gain: float | None = None
+    learned_exposed_wind_multiplier: float | None = None
+    learned_solar_gain: float | None = None
+    exposed_wind_samples: int = 0
+    baseline_wind_samples: int = 0
+    solar_samples: int = 0
 
 
 @dataclass(frozen=True)
@@ -91,6 +105,15 @@ class WeatherContext:
     outdoor_temp_delta: float | None = None
     solar_wm2_avg: float | None = None
     wind_ms_avg: float | None = None
+    wind_dir_deg_avg: float | None = None
+    wind_dir_cardinal: str | None = None
+    exposed_wind_factor: float = 0.0  # 0.0 (sheltered) .. 1.0 (direct exposed facade)
+    effective_wind_gain: float | None = None
+    effective_exposed_wind_multiplier: float | None = None
+    effective_solar_gain: float | None = None
+    exposed_wind_samples: int = 0
+    baseline_wind_samples: int = 0
+    solar_samples: int = 0
     forecast_hours_available: int = 0
 
 

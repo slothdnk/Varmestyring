@@ -20,6 +20,7 @@ _LOGGER = logging.getLogger(__name__)
 # Candidate parameter names in priority order
 TEMP_CANDIDATES = ("temperature-2m", "temperature-0m")
 WIND_CANDIDATES = ("wind-speed-10m", "wind-speed")
+WIND_DIR_CANDIDATES = ("wind-dir-10m", "wind-dir")
 SOLAR_CANDIDATES = (
     "downward-short-wave-radiation-flux-instant",
     "global-radiation-flux",
@@ -126,6 +127,7 @@ def parse_coverage_json(
     temp_param: str,
     wind_param: str | None,
     solar_param: str | None,
+    wind_dir_param: str | None = None,
 ) -> list[WeatherPoint]:
     """Parse a DMI EDR CoverageJSON response into hourly WeatherPoint items."""
     domain = payload.get("domain", {})
@@ -147,6 +149,9 @@ def parse_coverage_json(
     wind_values = (
         ranges.get(wind_param, {}).get("values", []) if wind_param else []
     )
+    wind_dir_values = (
+        ranges.get(wind_dir_param, {}).get("values", []) if wind_dir_param else []
+    )
     solar_raw = (
         ranges.get(solar_param, {}).get("values", []) if solar_param else []
     )
@@ -167,6 +172,11 @@ def parse_coverage_json(
             if idx < len(wind_values) and wind_values[idx] is not None
             else None
         )
+        wind_dir = (
+            float(wind_dir_values[idx]) % 360.0
+            if idx < len(wind_dir_values) and wind_dir_values[idx] is not None
+            else None
+        )
         solar_wm2 = (
             float(solar_values[idx])
             if idx < len(solar_values) and solar_values[idx] is not None
@@ -177,6 +187,9 @@ def parse_coverage_json(
                 timestamp=ts,
                 temperature_c=round(temp_c, 2),
                 wind_speed_ms=round(wind_ms, 2) if wind_ms is not None else None,
+                wind_direction_deg=(
+                    round(wind_dir, 1) if wind_dir is not None else None
+                ),
                 solar_radiation_wm2=round(solar_wm2, 1) if solar_wm2 is not None else None,
             )
         )
@@ -186,16 +199,22 @@ def parse_coverage_json(
 
 def select_parameters_from_metadata(
     metadata: dict[str, Any],
-) -> tuple[str, str | None, str | None]:
-    """Select the best available (temperature, wind, solar) parameter names."""
+) -> tuple[str, str | None, str | None, str | None]:
+    """Select the best available (temperature, wind, solar, wind_dir) parameter names."""
     available = set((metadata.get("parameter_names") or {}).keys())
     if not available:
-        return (TEMP_CANDIDATES[0], WIND_CANDIDATES[0], SOLAR_CANDIDATES[0])
+        return (
+            TEMP_CANDIDATES[0],
+            WIND_CANDIDATES[0],
+            SOLAR_CANDIDATES[0],
+            WIND_DIR_CANDIDATES[0],
+        )
 
     temp_param = next((p for p in TEMP_CANDIDATES if p in available), TEMP_CANDIDATES[0])
     wind_param = next((p for p in WIND_CANDIDATES if p in available), None)
     solar_param = next((p for p in SOLAR_CANDIDATES if p in available), None)
-    return (temp_param, wind_param, solar_param)
+    wind_dir_param = next((p for p in WIND_DIR_CANDIDATES if p in available), None)
+    return (temp_param, wind_param, solar_param, wind_dir_param)
 
 
 class DmiForecastClient:
@@ -203,12 +222,12 @@ class DmiForecastClient:
 
     def __init__(self, fetcher: JsonFetcher) -> None:
         self._fetcher = fetcher
-        self._cached_params: tuple[str, str | None, str | None] | None = None
+        self._cached_params: tuple[str, str | None, str | None, str | None] | None = None
         self._params_fetched_at: datetime | None = None
 
     async def _resolve_parameters(
         self, now: datetime
-    ) -> tuple[str, str | None, str | None]:
+    ) -> tuple[str, str | None, str | None, str | None]:
         """Discover valid EDR parameter names from collection metadata (cached 24h)."""
         if (
             self._cached_params is not None
@@ -228,7 +247,7 @@ class DmiForecastClient:
                 "Could not fetch DMI collection metadata (%s); using default parameter names",
                 err,
             )
-            return (TEMP_CANDIDATES[0], WIND_CANDIDATES[0], None)
+            return (TEMP_CANDIDATES[0], WIND_CANDIDATES[0], None, WIND_DIR_CANDIDATES[0])
 
     async def async_fetch_forecast(
         self,
@@ -239,9 +258,13 @@ class DmiForecastClient:
     ) -> list[WeatherPoint]:
         """Fetch hourly forecast for the given WGS84 coordinates."""
         ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        temp_param, wind_param, solar_param = await self._resolve_parameters(ref_now)
+        temp_param, wind_param, solar_param, wind_dir_param = (
+            await self._resolve_parameters(ref_now)
+        )
 
-        param_list = [p for p in (temp_param, wind_param, solar_param) if p]
+        param_list = [
+            p for p in (temp_param, wind_param, wind_dir_param, solar_param) if p
+        ]
         start_iso = (ref_now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:00:00Z")
         end_iso = (ref_now + timedelta(hours=horizon_hours)).strftime(
             "%Y-%m-%dT%H:00:00Z"
@@ -260,4 +283,5 @@ class DmiForecastClient:
             temp_param=temp_param,
             wind_param=wind_param,
             solar_param=solar_param,
+            wind_dir_param=wind_dir_param,
         )

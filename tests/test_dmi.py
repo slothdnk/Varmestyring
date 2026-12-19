@@ -19,6 +19,7 @@ def test_select_parameters_from_metadata() -> None:
         "parameter_names": {
             "temperature-2m": {},
             "wind-speed-10m": {},
+            "wind-dir-10m": {},
             "downward-short-wave-radiation-flux-instant": {},
         }
     }
@@ -26,6 +27,7 @@ def test_select_parameters_from_metadata() -> None:
         "temperature-2m",
         "wind-speed-10m",
         "downward-short-wave-radiation-flux-instant",
+        "wind-dir-10m",
     )
 
 
@@ -50,6 +52,7 @@ def test_parse_coverage_json_kelvin_and_accumulated_radiation() -> None:
         "ranges": {
             "temperature-2m": {"values": [275.15, 276.15, 274.15]},
             "wind-speed-10m": {"values": [5.2, 6.0, 7.5]},
+            "wind-dir-10m": {"values": [175.0, 182.5, 210.0]},
             # Accumulated J/m²: +720,000 J/m² over 3600s = 200 W/m², then +1,440,000 = 400 W/m²
             "global-radiation-flux": {"values": [0.0, 720000.0, 2160000.0]},
         },
@@ -60,6 +63,7 @@ def test_parse_coverage_json_kelvin_and_accumulated_radiation() -> None:
         temp_param="temperature-2m",
         wind_param="wind-speed-10m",
         solar_param="global-radiation-flux",
+        wind_dir_param="wind-dir-10m",
     )
     assert len(points) == 3
     assert points[0].temperature_c == pytest.approx(2.0, abs=0.01)
@@ -68,6 +72,8 @@ def test_parse_coverage_json_kelvin_and_accumulated_radiation() -> None:
     assert points[1].solar_radiation_wm2 == pytest.approx(200.0, abs=0.5)
     assert points[2].solar_radiation_wm2 == pytest.approx(400.0, abs=0.5)
     assert points[2].wind_speed_ms == pytest.approx(7.5)
+    assert points[0].wind_direction_deg == pytest.approx(175.0)
+    assert points[2].wind_direction_deg == pytest.approx(210.0)
 
 
 def test_parse_coverage_json_instantaneous_radiation() -> None:

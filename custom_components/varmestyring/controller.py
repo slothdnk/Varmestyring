@@ -60,11 +60,54 @@ def aggregate_indoor_temperatures(readings: list[float]) -> float | None:
     return sum(filtered) / len(filtered)
 
 
+CARDINALS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+
+
+def angular_distance_deg(a_deg: float, b_deg: float) -> float:
+    """Shortest angular difference between two compass bearings in [0, 180] degrees."""
+    return abs(((a_deg - b_deg + 180.0) % 360.0) - 180.0)
+
+
+def cardinal_direction(deg: float | None) -> str | None:
+    """Convert compass bearing (0-360°, meteorological 'from') to 8-point cardinal."""
+    if deg is None or not math.isfinite(deg):
+        return None
+    idx = int(((deg % 360.0) + 22.5) // 45.0) % 8
+    return CARDINALS[idx]
+
+
+def wind_exposure_factor(
+    wind_dir_deg: float | None,
+    exposed_dir_deg: float = 180.0,
+    half_width_deg: float = 45.0,
+) -> float:
+    """Compute directional wind exposure in [0.0, 1.0] for an exposed facade sector.
+
+    For South (180°) ± 45°:
+      - Full 1.0 inside the inner core (±75% of half_width, e.g. 146°..214°)
+      - Smooth raised-cosine taper across the sector edge (±half_width+15° -> 0.0)
+      - 0.0 outside the sector
+    """
+    if wind_dir_deg is None or half_width_deg <= 0:
+        return 0.0
+    delta = angular_distance_deg(wind_dir_deg, exposed_dir_deg)
+    inner = half_width_deg * 0.75
+    outer = half_width_deg + 15.0
+    if delta <= inner:
+        return 1.0
+    if delta >= outer:
+        return 0.0
+    t = (delta - inner) / max(1e-6, outer - inner)
+    return 0.5 * (1.0 + math.cos(math.pi * t))
+
+
 def summarize_weather(
     forecast: list[WeatherPoint],
     now: datetime,
     lookahead_hours: float,
     measured_outdoor_temp: float | None = None,
+    exposed_wind_direction_deg: float = 180.0,
+    exposed_wind_half_width_deg: float = 45.0,
 ) -> WeatherContext:
     """Compute weighted upcoming weather metrics over the thermal lookahead window."""
     if not forecast:
@@ -95,12 +138,17 @@ def summarize_weather(
     ]
 
     if not future_points:
+        wd = nearest_now.wind_direction_deg
+        exp = wind_exposure_factor(wd, exposed_wind_direction_deg, exposed_wind_half_width_deg)
         return WeatherContext(
             outdoor_temp_now=outdoor_now,
             outdoor_temp_future=outdoor_now,
             outdoor_temp_delta=0.0,
             solar_wm2_avg=nearest_now.solar_radiation_wm2,
             wind_ms_avg=nearest_now.wind_speed_ms,
+            wind_dir_deg_avg=round(wd, 1) if wd is not None else None,
+            wind_dir_cardinal=cardinal_direction(wd),
+            exposed_wind_factor=round(exp, 3),
             forecast_hours_available=len(sorted_points),
         )
 
@@ -130,6 +178,28 @@ def summarize_weather(
     solar_vals = [p.solar_radiation_wm2 for p in near_points if p.solar_radiation_wm2 is not None]
     wind_vals = [p.wind_speed_ms for p in near_points if p.wind_speed_ms is not None]
 
+    # Circular speed-weighted average wind direction
+    sin_sum = 0.0
+    cos_sum = 0.0
+    dir_count = 0
+    for p in near_points:
+        if p.wind_direction_deg is not None:
+            w = max(0.5, p.wind_speed_ms if p.wind_speed_ms is not None else 1.0)
+            rad = math.radians(p.wind_direction_deg)
+            sin_sum += w * math.sin(rad)
+            cos_sum += w * math.cos(rad)
+            dir_count += 1
+
+    wind_dir_avg: float | None = None
+    if dir_count > 0 and (abs(sin_sum) > 1e-6 or abs(cos_sum) > 1e-6):
+        wind_dir_avg = math.degrees(math.atan2(sin_sum, cos_sum)) % 360.0
+
+    exposure = wind_exposure_factor(
+        wind_dir_avg,
+        exposed_wind_direction_deg,
+        exposed_wind_half_width_deg,
+    )
+
     # Blend peak and average solar so short intense winter sun windows still trigger backoff
     solar_avg = (
         0.5 * (sum(solar_vals) / len(solar_vals)) + 0.5 * max(solar_vals)
@@ -144,6 +214,9 @@ def summarize_weather(
         outdoor_temp_delta=round(outdoor_delta, 2),
         solar_wm2_avg=round(solar_avg, 1) if solar_avg is not None else None,
         wind_ms_avg=round(wind_avg, 2) if wind_avg is not None else None,
+        wind_dir_deg_avg=round(wind_dir_avg, 1) if wind_dir_avg is not None else None,
+        wind_dir_cardinal=cardinal_direction(wind_dir_avg),
+        exposed_wind_factor=round(exposure, 3),
         forecast_hours_available=len(sorted_points),
     )
 
@@ -384,6 +457,96 @@ def _evaluate_morning_preheat(
     return (base_target, 0.0, morning_avg, False, "waiting")
 
 
+def _update_adaptive_weather_gains(
+    *,
+    now: datetime,
+    dt_hours: float,
+    effective_target: float,
+    effective_error: float,
+    excess_wind: float,
+    cold_factor: float,
+    exposed_factor: float,
+    excess_solar: float,
+    wind_offset: float,
+    solar_offset: float,
+    price_offset: float,
+    config: ControllerConfig,
+    state: ControllerState,
+    allow_learning: bool,
+) -> None:
+    """Online normalized-LMS adaptation of directional wind & solar compensation gains.
+
+    Learns strictly during steady-target periods (skipping 1.5h after any setback or
+    pre-heat target change) and only when a clear weather signal is present without
+    confounding spot-price shifting.
+    """
+    # Track target stability so setback transitions never corrupt weather gains
+    if (
+        state.last_effective_target is None
+        or abs(effective_target - state.last_effective_target) > 0.1
+    ):
+        state.last_effective_target = effective_target
+        state.last_target_change_time = now
+        return
+
+    if not allow_learning or not config.enable_adaptive_learning:
+        return
+    if dt_hours <= 0.0 or dt_hours > 1.0 or effective_error == 0.0:
+        return
+
+    if (
+        state.last_target_change_time is not None
+        and (now - state.last_target_change_time).total_seconds() < 5400.0
+    ):
+        # Wait 1.5h after any target change before adapting weather gains
+        return
+
+    if abs(price_offset) >= 0.35:
+        # Don't mistake active electricity price shifting for weather miscalibration
+        return
+
+    clamped_err = clamp(effective_error, -1.5, 1.5)
+
+    # 1. Wind adaptation (cold & genuinely windy, without strong solar confounding)
+    if excess_wind >= 1.5 and cold_factor >= 0.3 and solar_offset > -0.20:
+        wind_norm = clamp(excess_wind / 5.0, 0.3, 2.0)
+        if exposed_factor >= 0.5:
+            # Wind from exposed sector (e.g. South ± 45°): adapt directional multiplier
+            cur_mult = (
+                state.learned_exposed_wind_multiplier
+                if state.learned_exposed_wind_multiplier is not None
+                else config.exposed_wind_multiplier
+            )
+            delta_m = 0.06 * dt_hours * clamped_err * exposed_factor * wind_norm * cold_factor
+            state.learned_exposed_wind_multiplier = round(
+                clamp(cur_mult + delta_m, 1.0, 3.0), 4
+            )
+            state.exposed_wind_samples += 1
+        elif exposed_factor <= 0.15:
+            # Sheltered / non-exposed direction: adapt baseline wind gain
+            cur_gain = (
+                state.learned_wind_gain
+                if state.learned_wind_gain is not None
+                else config.wind_gain
+            )
+            delta_g = 0.012 * dt_hours * clamped_err * wind_norm * cold_factor
+            state.learned_wind_gain = round(clamp(cur_gain + delta_g, 0.02, 0.35), 4)
+            state.baseline_wind_samples += 1
+
+    # 2. Solar gain adaptation (bright sun without strong wind confounding)
+    if excess_solar >= 150.0 and wind_offset < 0.25:
+        solar_norm = clamp(excess_solar / 400.0, 0.3, 2.0)
+        cur_solar = (
+            state.learned_solar_gain
+            if state.learned_solar_gain is not None
+            else config.solar_gain
+        )
+        # Overheating on sunny day (effective_error < 0) -> increase solar backoff gain
+        delta_s = 0.05 * dt_hours * (-clamped_err) * solar_norm
+        state.learned_solar_gain = round(clamp(cur_solar + delta_s, 0.15, 2.0), 4)
+        state.solar_samples += 1
+
+
 def evaluate_control(
     *,
     now: datetime,
@@ -394,6 +557,7 @@ def evaluate_control(
     prices: list[PricePoint],
     measured_outdoor_temp: float | None = None,
     next_heating_start: datetime | None = None,
+    allow_learning: bool = True,
     force_write: bool = False,
 ) -> ControlDecision:
     """Run one complete control step and update `state` in place."""
@@ -441,41 +605,69 @@ def evaluate_control(
 
     p_term = config.kp * effective_error
 
-    # 4. Weather feedforward from DMI
-    weather_ctx = summarize_weather(
+    # 4. Weather feedforward from DMI (including directional wind exposure)
+    raw_weather_ctx = summarize_weather(
         forecast=forecast,
         now=now,
         lookahead_hours=config.lookahead_hours,
         measured_outdoor_temp=measured_outdoor_temp,
+        exposed_wind_direction_deg=config.exposed_wind_direction_deg,
+        exposed_wind_half_width_deg=config.exposed_wind_half_width_deg,
+    )
+
+    # Select active gains (learned if adaptive learning is enabled and populated)
+    eff_wind_gain = (
+        state.learned_wind_gain
+        if config.enable_adaptive_learning and state.learned_wind_gain is not None
+        else config.wind_gain
+    )
+    eff_exposed_mult = (
+        state.learned_exposed_wind_multiplier
+        if config.enable_adaptive_learning
+        and state.learned_exposed_wind_multiplier is not None
+        else config.exposed_wind_multiplier
+    )
+    eff_solar_gain = (
+        state.learned_solar_gain
+        if config.enable_adaptive_learning and state.learned_solar_gain is not None
+        else config.solar_gain
     )
 
     # 4a. Outdoor temperature trend feedforward
     # Cold front incoming (delta < 0) -> positive preheat; warming (delta > 0) -> negative backoff
     forecast_offset = 0.0
-    if weather_ctx.outdoor_temp_delta is not None:
+    if raw_weather_ctx.outdoor_temp_delta is not None:
         forecast_offset = clamp(
-            -config.forecast_gain * weather_ctx.outdoor_temp_delta,
+            -config.forecast_gain * raw_weather_ctx.outdoor_temp_delta,
             -1.5,
             1.5,
         )
 
     # 4b. Solar gain reduction (only reduces heat when solar radiation exceeds threshold)
+    excess_solar = 0.0
     solar_offset = 0.0
-    if weather_ctx.solar_wm2_avg is not None:
-        excess_solar = max(0.0, weather_ctx.solar_wm2_avg - config.solar_threshold_wm2)
-        solar_offset = -clamp(config.solar_gain * (excess_solar / 500.0), 0.0, 1.5)
+    if raw_weather_ctx.solar_wm2_avg is not None:
+        excess_solar = max(0.0, raw_weather_ctx.solar_wm2_avg - config.solar_threshold_wm2)
+        solar_offset = -clamp(eff_solar_gain * (excess_solar / 500.0), 0.0, 1.5)
 
-    # 4c. Wind chill / infiltration boost (scaled by indoor-outdoor temp delta)
+    # 4c. Directional wind chill / infiltration boost (scaled by indoor-outdoor temp delta)
+    excess_wind = 0.0
+    cold_factor = 0.0
     wind_offset = 0.0
-    if weather_ctx.wind_ms_avg is not None:
-        excess_wind = max(0.0, weather_ctx.wind_ms_avg - config.wind_threshold_ms)
+    if raw_weather_ctx.wind_ms_avg is not None:
+        excess_wind = max(0.0, raw_weather_ctx.wind_ms_avg - config.wind_threshold_ms)
         outdoor_ref = (
-            weather_ctx.outdoor_temp_now
-            if weather_ctx.outdoor_temp_now is not None
+            raw_weather_ctx.outdoor_temp_now
+            if raw_weather_ctx.outdoor_temp_now is not None
             else 5.0
         )
         cold_factor = clamp((effective_target - outdoor_ref) / 20.0, 0.0, 1.5)
-        wind_offset = clamp(config.wind_gain * excess_wind * cold_factor, 0.0, 1.2)
+        dir_multiplier = 1.0 + raw_weather_ctx.exposed_wind_factor * max(
+            0.0, eff_exposed_mult - 1.0
+        )
+        wind_offset = clamp(
+            eff_wind_gain * dir_multiplier * excess_wind * cold_factor, 0.0, 1.8
+        )
 
     weather_offset = forecast_offset + solar_offset + wind_offset
 
@@ -493,6 +685,59 @@ def evaluate_control(
         )
     else:
         price_offset = regular_price_offset
+
+    # 5b. Online adaptive learning from actual house thermal response
+    _update_adaptive_weather_gains(
+        now=now,
+        dt_hours=dt_hours,
+        effective_target=effective_target,
+        effective_error=effective_error,
+        excess_wind=excess_wind,
+        cold_factor=cold_factor,
+        exposed_factor=raw_weather_ctx.exposed_wind_factor,
+        excess_solar=excess_solar,
+        wind_offset=wind_offset,
+        solar_offset=solar_offset,
+        price_offset=price_offset,
+        config=config,
+        state=state,
+        allow_learning=allow_learning,
+    )
+
+    # Re-read updated effective gains for transparent telemetry
+    final_wind_gain = (
+        state.learned_wind_gain
+        if config.enable_adaptive_learning and state.learned_wind_gain is not None
+        else config.wind_gain
+    )
+    final_exposed_mult = (
+        state.learned_exposed_wind_multiplier
+        if config.enable_adaptive_learning
+        and state.learned_exposed_wind_multiplier is not None
+        else config.exposed_wind_multiplier
+    )
+    final_solar_gain = (
+        state.learned_solar_gain
+        if config.enable_adaptive_learning and state.learned_solar_gain is not None
+        else config.solar_gain
+    )
+    weather_ctx = WeatherContext(
+        outdoor_temp_now=raw_weather_ctx.outdoor_temp_now,
+        outdoor_temp_future=raw_weather_ctx.outdoor_temp_future,
+        outdoor_temp_delta=raw_weather_ctx.outdoor_temp_delta,
+        solar_wm2_avg=raw_weather_ctx.solar_wm2_avg,
+        wind_ms_avg=raw_weather_ctx.wind_ms_avg,
+        wind_dir_deg_avg=raw_weather_ctx.wind_dir_deg_avg,
+        wind_dir_cardinal=raw_weather_ctx.wind_dir_cardinal,
+        exposed_wind_factor=raw_weather_ctx.exposed_wind_factor,
+        effective_wind_gain=round(final_wind_gain, 4),
+        effective_exposed_wind_multiplier=round(final_exposed_mult, 3),
+        effective_solar_gain=round(final_solar_gain, 3),
+        exposed_wind_samples=state.exposed_wind_samples,
+        baseline_wind_samples=state.baseline_wind_samples,
+        solar_samples=state.solar_samples,
+        forecast_hours_available=raw_weather_ctx.forecast_hours_available,
+    )
 
     # 6. Integral update with conditional anti-windup and faster opposing-sign unwind
     # Unwind 2x faster when error opposes stored integral to prevent post-storm/solar overshoot

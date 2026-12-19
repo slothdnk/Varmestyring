@@ -53,6 +53,9 @@
           "forecast_gain": "Outdoor Trend Feedforward Gain",
           "solar_gain": "Solar Gain Compensation Strength",
           "wind_gain": "Wind Chill Compensation Strength",
+          "exposed_wind_direction": "Exposed Facade Wind Direction (180° = South)",
+          "exposed_wind_half_width": "Exposed Wind Sector Half-Width (± degrees)",
+          "exposed_wind_multiplier": "Initial Exposed-Wind Chill Multiplier",
           "price_boost_max": "Max Cheap-Hour Pre-Heat Offset (°C)",
           "price_cut_max": "Max Expensive-Hour Coast Offset (°C)",
           "comfort_band": "Comfort Guardrail Band for Price Shifting (°C)",
@@ -100,10 +103,12 @@
     "switch": {
       "enabled": { "name": "Active control" },
       "dry_run": { "name": "Dry run (shadow mode)" },
-      "price_optimization": { "name": "Spot price optimization" }
+      "price_optimization": { "name": "Spot price optimization" },
+      "adaptive_learning": { "name": "Adaptive weather learning" }
     },
     "button": {
-      "force_recalculate": { "name": "Recalculate now" }
+      "force_recalculate": { "name": "Recalculate now" },
+      "reset_learned_weather": { "name": "Reset learned weather gains" }
     }
   }
 }

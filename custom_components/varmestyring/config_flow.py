@@ -26,6 +26,9 @@ from .const import (
     CONF_DRY_RUN,
     CONF_EMITTER_PROFILE,
     CONF_ENABLE_PRICE_OPT,
+    CONF_EXPOSED_WIND_DIR,
+    CONF_EXPOSED_WIND_HALF_WIDTH,
+    CONF_EXPOSED_WIND_MULTIPLIER,
     CONF_FORECAST_GAIN,
     CONF_INDOOR_SENSORS,
     CONF_KI,
@@ -61,6 +64,9 @@ from .const import (
     DEFAULT_DAY_TARGET_TEMP,
     DEFAULT_DEADBAND,
     DEFAULT_EMITTER_PROFILE,
+    DEFAULT_EXPOSED_WIND_DIR,
+    DEFAULT_EXPOSED_WIND_HALF_WIDTH,
+    DEFAULT_EXPOSED_WIND_MULTIPLIER,
     DEFAULT_MAX_CLIMATE_SETPOINT,
     DEFAULT_MAX_CURVE,
     DEFAULT_MIN_CLIMATE_SETPOINT,
@@ -449,6 +455,46 @@ class VarmestyringOptionsFlow(OptionsFlow):
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=0.0, max=0.5, step=0.02, mode=selector.NumberSelectorMode.BOX
+                    )
+                ),
+                vol.Required(
+                    CONF_EXPOSED_WIND_DIR,
+                    default=self._cur(CONF_EXPOSED_WIND_DIR, DEFAULT_EXPOSED_WIND_DIR),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0,
+                        max=360,
+                        step=5,
+                        unit_of_measurement="°",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_EXPOSED_WIND_HALF_WIDTH,
+                    default=self._cur(
+                        CONF_EXPOSED_WIND_HALF_WIDTH, DEFAULT_EXPOSED_WIND_HALF_WIDTH
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=10,
+                        max=90,
+                        step=5,
+                        unit_of_measurement="°",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_EXPOSED_WIND_MULTIPLIER,
+                    default=self._cur(
+                        CONF_EXPOSED_WIND_MULTIPLIER, DEFAULT_EXPOSED_WIND_MULTIPLIER
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=1.0,
+                        max=3.0,
+                        step=0.1,
+                        unit_of_measurement="x",
+                        mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
                 vol.Required(
