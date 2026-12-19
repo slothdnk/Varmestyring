@@ -21,8 +21,8 @@ _LOGGER = logging.getLogger(__name__)
 TEMP_CANDIDATES = ("temperature-2m", "temperature-0m")
 WIND_CANDIDATES = ("wind-speed-10m", "wind-speed")
 SOLAR_CANDIDATES = (
-    "global-radiation-flux",
     "downward-short-wave-radiation-flux-instant",
+    "global-radiation-flux",
     "downward-short-wave-radiation-flux",
     "downward-shortwave-radiation-flux",
     "solar-radiation-flux",

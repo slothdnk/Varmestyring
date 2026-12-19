@@ -226,7 +226,7 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
         timeout = aiohttp.ClientTimeout(total=20)
         async with self._session.get(url, params=params, timeout=timeout) as resp:
             resp.raise_for_status()
-            return await resp.json()
+            return await resp.json(content_type=None)
 
     async def _async_refresh_dmi(self, now: datetime) -> list[WeatherPoint]:
         """Refresh DMI HARMONIE forecast if cache has expired."""
