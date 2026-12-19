@@ -1,0 +1,105 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Varmestyring Setup",
+        "description": "Connect DMI weather forecasts, Home Assistant indoor sensors, and Danish electricity spot prices to stabilize your Vaillant VR 921 heat pump.",
+        "data": {
+          "name": "Zone / Controller Name",
+          "control_mode": "Vaillant Control Mode",
+          "emitter_profile": "Heating System Type",
+          "price_area": "Electricity Price Area (Energi Data Service)",
+          "latitude": "Latitude (DMI HARMONIE)",
+          "longitude": "Longitude (DMI HARMONIE)"
+        }
+      },
+      "entities": {
+        "title": "Select Home Assistant Entities",
+        "description": "Choose your myVAILLANT target entity and indoor temperature sensor(s). Varmestyring starts in Dry-Run mode so you can verify recommendations before commanding your heat pump.",
+        "data": {
+          "target_entity": "Vaillant Target Entity (climate or heating curve number)",
+          "indoor_sensors": "Indoor Temperature Sensor(s)",
+          "outdoor_sensor": "Measured Outdoor Temperature Sensor (optional)",
+          "target_temperature": "Desired Indoor Temperature",
+          "base_heating_curve": "Base Heating Curve"
+        }
+      }
+    },
+    "error": {
+      "no_indoor_sensors": "Select at least one indoor temperature sensor."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Varmestyring Tuning & Safety Limits",
+        "description": "Fine-tune weather feedforward, PI gains, electricity spot price shifting, and Vaillant cloud rate limits.",
+        "data": {
+          "emitter_profile": "Heating System Type",
+          "price_area": "Electricity Price Area",
+          "min_setpoint": "Minimum Allowed Setpoint / Curve",
+          "max_setpoint": "Maximum Allowed Setpoint / Curve",
+          "setpoint_step": "Setpoint Rounding Step",
+          "max_offset": "Maximum Total Offset (°C)",
+          "min_write_interval_minutes": "Minimum Minutes Between Vaillant Writes",
+          "lookahead_hours": "DMI Forecast Lookahead Horizon (hours)",
+          "kp": "Proportional Gain (Kp)",
+          "ki": "Integral Gain (Ki per hour)",
+          "deadband": "Indoor Temperature Deadband (°C)",
+          "forecast_gain": "Outdoor Trend Feedforward Gain",
+          "solar_gain": "Solar Gain Compensation Strength",
+          "wind_gain": "Wind Chill Compensation Strength",
+          "price_boost_max": "Max Cheap-Hour Pre-Heat Offset (°C)",
+          "price_cut_max": "Max Expensive-Hour Coast Offset (°C)",
+          "comfort_band": "Comfort Guardrail Band for Price Shifting (°C)",
+          "curve_per_degree": "Heating Curve Delta per °C Offset"
+        }
+      }
+    }
+  },
+  "selector": {
+    "control_mode": {
+      "options": {
+        "climate_setpoint": "Zone Climate Setpoint (Recommended for myVAILLANT)",
+        "heating_curve": "Heating Curve Number Entity"
+      }
+    },
+    "emitter_profile": {
+      "options": {
+        "underfloor": "Underfloor Heating (high thermal mass, 8h lookahead)",
+        "mixed": "Mixed Underfloor + Radiators (5h lookahead)",
+        "radiators": "Radiators (fast response, 3h lookahead)"
+      }
+    },
+    "price_area": {
+      "options": {
+        "DK1": "DK1 (West of Great Belt / Jutland & Funen)",
+        "DK2": "DK2 (East of Great Belt / Zealand & Bornholm)",
+        "none": "Disabled"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "indoor_temperature": { "name": "Indoor temperature" },
+      "recommended_setpoint": { "name": "Recommended setpoint" },
+      "applied_setpoint": { "name": "Applied Vaillant setpoint" },
+      "total_offset": { "name": "Total offset" },
+      "pi_offset": { "name": "PI feedback offset" },
+      "weather_offset": { "name": "DMI weather offset" },
+      "price_offset": { "name": "Spot price offset" },
+      "spot_price": { "name": "Electricity spot price" }
+    },
+    "number": {
+      "target_temperature": { "name": "Target indoor temperature" }
+    },
+    "switch": {
+      "enabled": { "name": "Active control" },
+      "dry_run": { "name": "Dry run (shadow mode)" },
+      "price_optimization": { "name": "Spot price optimization" }
+    },
+    "button": {
+      "force_recalculate": { "name": "Recalculate now" }
+    }
+  }
+}

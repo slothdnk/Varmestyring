@@ -1,0 +1,11 @@
+{
+  "domain": "varmestyring",
+  "name": "Varmestyring (Vaillant + DMI + Spot Price)",
+  "codeowners": ["@slothdnk"],
+  "config_flow": true,
+  "documentation": "https://github.com/slothdnk/Varmestyring",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/slothdnk/Varmestyring/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}

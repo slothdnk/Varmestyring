@@ -1,0 +1,105 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Opsætning af Varmestyring",
+        "description": "Kombinér DMI-vejrudsigt, Home Assistant rumtemperaturfølere og danske elpriser for en stabil temperatur med din Vaillant VR 921 varmepumpe.",
+        "data": {
+          "name": "Zone- / styringsnavn",
+          "control_mode": "Vaillant styringsmetode",
+          "emitter_profile": "Varmesystemstype",
+          "price_area": "Elprisområde (Energi Data Service)",
+          "latitude": "Breddegrad (DMI HARMONIE)",
+          "longitude": "Længdegrad (DMI HARMONIE)"
+        }
+      },
+      "entities": {
+        "title": "Vælg Home Assistant-entiteter",
+        "description": "Vælg din myVAILLANT-entitet og indendørs temperaturfølere. Varmestyring starter i prøvekørsel (Dry Run), så du kan tjekke beregningerne først.",
+        "data": {
+          "target_entity": "Vaillant-entitet (climate eller varmekurve number)",
+          "indoor_sensors": "Indendørs temperaturføler(e)",
+          "outdoor_sensor": "Målt udetemperaturføler (valgfri)",
+          "target_temperature": "Ønsket indendørstemperatur",
+          "base_heating_curve": "Basis varmekurve"
+        }
+      }
+    },
+    "error": {
+      "no_indoor_sensors": "Vælg mindst én indendørs temperaturføler."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Justering & sikkerhedsgrænser",
+        "description": "Tilpas vejr-feedforward, PI-regulering, elpris-forskydning og skriveinterval mod Vaillant-skyen.",
+        "data": {
+          "emitter_profile": "Varmesystemstype",
+          "price_area": "Elprisområde",
+          "min_setpoint": "Minimum tilladt sætpunkt / kurve",
+          "max_setpoint": "Maksimum tilladt sætpunkt / kurve",
+          "setpoint_step": "Afrundingstrin for sætpunkt",
+          "max_offset": "Maksimal samlet korrektion (°C)",
+          "min_write_interval_minutes": "Minimum minutter mellem skrivninger til Vaillant",
+          "lookahead_hours": "DMI-vejrudsigt tidshorisont (timer)",
+          "kp": "Proportionalforstærkning (Kp)",
+          "ki": "Integralforstærkning (Ki pr. time)",
+          "deadband": "Dødbånd for rumtemperatur (°C)",
+          "forecast_gain": "Udetemperatur-trend forstærkning",
+          "solar_gain": "Solindstråling-kompensation",
+          "wind_gain": "Vindkølings-kompensation",
+          "price_boost_max": "Maks. forvarmning ved lav elpris (°C)",
+          "price_cut_max": "Maks. sænkning ved høj elpris (°C)",
+          "comfort_band": "Komfortgrænse for elpris-styring (°C)",
+          "curve_per_degree": "Varmekurve-ændring pr. °C korrektion"
+        }
+      }
+    }
+  },
+  "selector": {
+    "control_mode": {
+      "options": {
+        "climate_setpoint": "Zone-sætpunkt (Anbefalet til myVAILLANT)",
+        "heating_curve": "Varmekurve (number-entitet)"
+      }
+    },
+    "emitter_profile": {
+      "options": {
+        "underfloor": "Gulvvarme (høj termisk masse, 8t horisont)",
+        "mixed": "Blandet gulvvarme + radiatorer (5t horisont)",
+        "radiators": "Radiatorer (hurtig respons, 3t horisont)"
+      }
+    },
+    "price_area": {
+      "options": {
+        "DK1": "DK1 (Vest for Storebælt)",
+        "DK2": "DK2 (Øst for Storebælt)",
+        "none": "Deaktiveret"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "indoor_temperature": { "name": "Indendørstemperatur" },
+      "recommended_setpoint": { "name": "Anbefalet sætpunkt" },
+      "applied_setpoint": { "name": "Sendt Vaillant-sætpunkt" },
+      "total_offset": { "name": "Samlet korrektion" },
+      "pi_offset": { "name": "PI-korrektion" },
+      "weather_offset": { "name": "DMI vejr-korrektion" },
+      "price_offset": { "name": "Elpris-korrektion" },
+      "spot_price": { "name": "El-spotpris" }
+    },
+    "number": {
+      "target_temperature": { "name": "Ønsket indendørstemperatur" }
+    },
+    "switch": {
+      "enabled": { "name": "Aktiv styring" },
+      "dry_run": { "name": "Prøvekørsel (Dry Run)" },
+      "price_optimization": { "name": "Elpris-optimering" }
+    },
+    "button": {
+      "force_recalculate": { "name": "Genberegn nu" }
+    }
+  }
+}

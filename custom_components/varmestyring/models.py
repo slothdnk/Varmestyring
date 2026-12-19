@@ -1,0 +1,112 @@
+"""Data models for Varmestyring."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+
+
+@dataclass(frozen=True)
+class WeatherPoint:
+    """Single hourly weather forecast sample from DMI HARMONIE."""
+
+    timestamp: datetime
+    temperature_c: float
+    wind_speed_ms: float | None = None
+    solar_radiation_wm2: float | None = None
+
+
+@dataclass(frozen=True)
+class PricePoint:
+    """Hourly aggregated electricity spot price from Energi Data Service."""
+
+    timestamp: datetime
+    price_dkk_kwh: float
+    price_eur_mwh: float | None = None
+
+
+@dataclass(frozen=True)
+class ControllerConfig:
+    """Configuration parameters for the thermal heating controller."""
+
+    control_mode: str = "climate_setpoint"
+    target_temperature: float = 21.0
+    base_heating_curve: float = 0.50
+    min_setpoint: float = 18.0
+    max_setpoint: float = 24.0
+    setpoint_step: float = 0.5
+    max_offset: float = 2.0
+    lookahead_hours: float = 5.0
+    kp: float = 1.1
+    ki: float = 0.18
+    deadband: float = 0.15
+    forecast_gain: float = 0.20
+    solar_gain: float = 0.75
+    wind_gain: float = 0.10
+    price_boost_max: float = 0.9
+    price_cut_max: float = 1.2
+    comfort_band: float = 0.8
+    curve_per_degree: float = 0.08
+    min_write_interval_minutes: int = 30
+    enable_price_optimization: bool = True
+    solar_threshold_wm2: float = 120.0
+    wind_threshold_ms: float = 4.0
+    integral_limit: float = 1.5
+
+
+@dataclass
+class ControllerState:
+    """Mutable internal controller state carried between control ticks."""
+
+    integral: float = 0.0
+    last_eval_time: datetime | None = None
+    last_write_time: datetime | None = None
+    last_written_setpoint: float | None = None
+
+
+@dataclass(frozen=True)
+class PriceContext:
+    """Summary of current spot price relative to the rolling window."""
+
+    current_price_dkk_kwh: float | None = None
+    average_price_dkk_kwh: float | None = None
+    min_price_dkk_kwh: float | None = None
+    max_price_dkk_kwh: float | None = None
+    percentile_rank: float | None = None  # 0.0 (cheapest) .. 1.0 (most expensive)
+    regime: str = "unavailable"  # cheap | normal | expensive | unavailable
+
+
+@dataclass(frozen=True)
+class WeatherContext:
+    """Summary of current and upcoming DMI weather metrics."""
+
+    outdoor_temp_now: float | None = None
+    outdoor_temp_future: float | None = None
+    outdoor_temp_delta: float | None = None
+    solar_wm2_avg: float | None = None
+    wind_ms_avg: float | None = None
+    forecast_hours_available: int = 0
+
+
+@dataclass(frozen=True)
+class ControlDecision:
+    """Full result of a single control cycle evaluation."""
+
+    timestamp: datetime
+    indoor_temperature: float
+    target_temperature: float
+    raw_offset: float
+    total_offset: float
+    pi_offset: float
+    p_term: float
+    i_term: float
+    forecast_offset: float
+    solar_offset: float
+    wind_offset: float
+    weather_offset: float
+    price_offset: float
+    recommended_setpoint: float
+    should_write: bool
+    write_reason: str
+    weather: WeatherContext = field(default_factory=WeatherContext)
+    price: PriceContext = field(default_factory=PriceContext)
