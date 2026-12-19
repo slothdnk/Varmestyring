@@ -142,7 +142,7 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
 
     @property
     def price_area(self) -> str:
-        return str(self._get_opt(CONF_PRICE_AREA, DEFAULT_PRICE_AREA))
+        return str(self._get_opt(CONF_PRICE_AREA, DEFAULT_PRICE_AREA)).lower()
 
     def _get_opt(self, key: str, default: Any) -> Any:
         """Read from entry.options first, falling back to entry.data, then default."""

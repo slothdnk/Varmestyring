@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, OptionsFlow
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
 
 from .const import (
@@ -68,74 +73,91 @@ from .const import (
 )
 
 
+_LOGGER = logging.getLogger(__name__)
+
+
 class VarmestyringConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Varmestyring."""
 
     VERSION = 1
 
     def __init__(self) -> None:
+        super().__init__()
         self._user_input: dict[str, Any] = {}
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Step 1: Basic setup — name, control mode, emitter profile, location & price area."""
-        if user_input is not None:
-            self._user_input.update(user_input)
-            return await self.async_step_entities()
+        try:
+            if user_input is not None:
+                self._user_input.update(user_input)
+                return await self.async_step_entities()
 
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_NAME, default=DEFAULT_NAME): selector.TextSelector(),
-                vol.Required(
-                    CONF_CONTROL_MODE, default=DEFAULT_CONTROL_MODE
-                ): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=CONTROL_MODES,
-                        translation_key="control_mode",
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Required(
-                    CONF_EMITTER_PROFILE, default=DEFAULT_EMITTER_PROFILE
-                ): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=EMITTER_PROFILES,
-                        translation_key="emitter_profile",
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Required(
-                    CONF_PRICE_AREA, default=DEFAULT_PRICE_AREA
-                ): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=PRICE_AREAS,
-                        translation_key="price_area",
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Required(
-                    CONF_LATITUDE, default=self.hass.config.latitude
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=54.0, max=58.5, step=0.0001, mode=selector.NumberSelectorMode.BOX
-                    )
-                ),
-                vol.Required(
-                    CONF_LONGITUDE, default=self.hass.config.longitude
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=7.5, max=15.5, step=0.0001, mode=selector.NumberSelectorMode.BOX
-                    )
-                ),
-            }
-        )
+            default_lat = round(float(self.hass.config.latitude or 55.6761), 5)
+            default_lon = round(float(self.hass.config.longitude or 12.5683), 5)
 
-        return self.async_show_form(step_id="user", data_schema=schema)
+            schema = vol.Schema(
+                {
+                    vol.Required(CONF_NAME, default=DEFAULT_NAME): selector.TextSelector(),
+                    vol.Required(
+                        CONF_CONTROL_MODE, default=DEFAULT_CONTROL_MODE
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=CONTROL_MODES,
+                            translation_key="control_mode",
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_EMITTER_PROFILE, default=DEFAULT_EMITTER_PROFILE
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=EMITTER_PROFILES,
+                            translation_key="emitter_profile",
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_PRICE_AREA, default=DEFAULT_PRICE_AREA
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=PRICE_AREAS,
+                            translation_key="price_area",
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_LATITUDE, default=default_lat
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=-90.0,
+                            max=90.0,
+                            step="any",
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_LONGITUDE, default=default_lon
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=-180.0,
+                            max=180.0,
+                            step="any",
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                }
+            )
+
+            return self.async_show_form(step_id="user", data_schema=schema)
+        except Exception:
+            _LOGGER.exception("Error in Varmestyring async_step_user")
+            raise
 
     async def async_step_entities(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Step 2: Select Vaillant target entity and Home Assistant temperature sensors."""
         errors: dict[str, str] = {}
         control_mode = self._user_input.get(CONF_CONTROL_MODE, DEFAULT_CONTROL_MODE)
@@ -215,25 +237,22 @@ class VarmestyringConfigFlow(ConfigFlow, domain=DOMAIN):
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
         """Return the options flow handler."""
-        return VarmestyringOptionsFlow(config_entry)
+        return VarmestyringOptionsFlow()
 
 
 class VarmestyringOptionsFlow(OptionsFlow):
     """Handle tuning options for Varmestyring."""
 
-    def __init__(self, config_entry: ConfigEntry) -> None:
-        self._entry = config_entry
-
     def _cur(self, key: str, default: Any) -> Any:
-        if key in self._entry.options:
-            return self._entry.options[key]
-        if key in self._entry.data:
-            return self._entry.data[key]
+        if key in self.config_entry.options:
+            return self.config_entry.options[key]
+        if key in self.config_entry.data:
+            return self.config_entry.data[key]
         return default
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Manage tuning parameters."""
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
@@ -241,7 +260,7 @@ class VarmestyringOptionsFlow(OptionsFlow):
         profile = self._cur(CONF_EMITTER_PROFILE, DEFAULT_EMITTER_PROFILE)
         preset = EMITTER_PRESETS.get(profile, EMITTER_PRESETS[DEFAULT_EMITTER_PROFILE])
         is_curve = (
-            self._entry.data.get(CONF_CONTROL_MODE, CONTROL_MODE_CLIMATE)
+            self.config_entry.data.get(CONF_CONTROL_MODE, CONTROL_MODE_CLIMATE)
             == CONTROL_MODE_HEATING_CURVE
         )
 

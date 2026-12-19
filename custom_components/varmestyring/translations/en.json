@@ -73,8 +73,8 @@
     },
     "price_area": {
       "options": {
-        "DK1": "DK1 (West of Great Belt / Jutland & Funen)",
-        "DK2": "DK2 (East of Great Belt / Zealand & Bornholm)",
+        "dk1": "DK1 (West of Great Belt / Jutland & Funen)",
+        "dk2": "DK2 (East of Great Belt / Zealand & Bornholm)",
         "none": "Disabled"
       }
     }

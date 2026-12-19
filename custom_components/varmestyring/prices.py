@@ -95,9 +95,10 @@ class EnergiDataServiceClient:
         now: datetime | None = None,
     ) -> list[PricePoint]:
         """Fetch rolling day-ahead spot prices (-6h .. +36h) for DK1 or DK2."""
-        if not price_area or price_area == PRICE_AREA_NONE:
+        if not price_area or price_area.lower() == PRICE_AREA_NONE:
             return []
 
+        api_area = price_area.upper()
         ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         start_utc = (ref_now - timedelta(hours=6)).strftime("%Y-%m-%dT%H:00")
         end_utc = (ref_now + timedelta(hours=36)).strftime("%Y-%m-%dT%H:00")
@@ -105,7 +106,7 @@ class EnergiDataServiceClient:
         params = {
             "start": start_utc,
             "end": end_utc,
-            "filter": json.dumps({"PriceArea": [price_area]}),
+            "filter": json.dumps({"PriceArea": [api_area]}),
             "sort": "TimeUTC asc",
             "limit": "300",
         }

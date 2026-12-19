@@ -57,6 +57,19 @@ def test_parse_15min_records_aggregates_to_hourly_dkk_kwh() -> None:
     assert points[1].price_dkk_kwh == pytest.approx(1.492, abs=0.001)
 
 
+def test_price_client_normalizes_lowercase_area() -> None:
+    captured: list[dict | None] = []
+
+    async def fake_fetcher(url: str, params: dict | None) -> dict:
+        captured.append(params)
+        return {"records": []}
+
+    client = EnergiDataServiceClient(fake_fetcher)
+    asyncio.run(client.async_fetch_prices("dk1"))
+    assert len(captured) == 1
+    assert captured[0]["filter"] == '{"PriceArea": ["DK1"]}'
+
+
 def test_price_client_skips_when_disabled() -> None:
     called = False
 
