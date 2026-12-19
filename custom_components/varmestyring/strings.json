@@ -20,6 +20,7 @@
           "target_entity": "Vaillant Target Entity (climate or heating curve number)",
           "indoor_sensors": "Indoor Temperature Sensor(s)",
           "outdoor_sensor": "Measured Outdoor Temperature Sensor (optional)",
+          "schedule_calendar": "Heating Schedule Calendar for Smart Morning Pre-Heat (optional)",
           "target_temperature": "Desired Indoor Temperature",
           "base_heating_curve": "Base Heating Curve"
         }
@@ -37,6 +38,9 @@
         "data": {
           "emitter_profile": "Heating System Type",
           "price_area": "Electricity Price Area",
+          "schedule_calendar": "Heating Schedule Calendar (myVAILLANT calendar for smart pre-heat)",
+          "day_target_temperature": "Daytime Comfort Target for Morning Pre-Heat (°C)",
+          "preheat_max_hours": "Max Smart Pre-Heat Lead Time (hours before wake-up)",
           "min_setpoint": "Minimum Allowed Setpoint / Curve",
           "max_setpoint": "Maximum Allowed Setpoint / Curve",
           "setpoint_step": "Setpoint Rounding Step",

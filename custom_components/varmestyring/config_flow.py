@@ -21,6 +21,7 @@ from .const import (
     CONF_COMFORT_BAND,
     CONF_CONTROL_MODE,
     CONF_CURVE_PER_DEGREE,
+    CONF_DAY_TARGET_TEMP,
     CONF_DEADBAND,
     CONF_DRY_RUN,
     CONF_EMITTER_PROFILE,
@@ -38,9 +39,11 @@ from .const import (
     CONF_MIN_WRITE_INTERVAL,
     CONF_NAME,
     CONF_OUTDOOR_SENSOR,
+    CONF_PREHEAT_MAX_HOURS,
     CONF_PRICE_AREA,
     CONF_PRICE_BOOST_MAX,
     CONF_PRICE_CUT_MAX,
+    CONF_SCHEDULE_CALENDAR,
     CONF_SETPOINT_STEP,
     CONF_SOLAR_GAIN,
     CONF_TARGET_ENTITY,
@@ -55,6 +58,7 @@ from .const import (
     DEFAULT_CONTROL_MODE,
     DEFAULT_CURVE_PER_DEGREE,
     DEFAULT_CURVE_STEP,
+    DEFAULT_DAY_TARGET_TEMP,
     DEFAULT_DEADBAND,
     DEFAULT_EMITTER_PROFILE,
     DEFAULT_MAX_CLIMATE_SETPOINT,
@@ -63,6 +67,7 @@ from .const import (
     DEFAULT_MIN_CURVE,
     DEFAULT_MIN_WRITE_INTERVAL,
     DEFAULT_NAME,
+    DEFAULT_PREHEAT_MAX_HOURS,
     DEFAULT_PRICE_AREA,
     DEFAULT_TARGET_TEMP,
     DOMAIN,
@@ -200,6 +205,9 @@ class VarmestyringConfigFlow(ConfigFlow, domain=DOMAIN):
                     device_class="temperature",
                 )
             ),
+            vol.Optional(CONF_SCHEDULE_CALENDAR): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="calendar")
+            ),
             vol.Required(
                 CONF_TARGET_TEMP, default=DEFAULT_TARGET_TEMP
             ): selector.NumberSelector(
@@ -263,6 +271,14 @@ class VarmestyringOptionsFlow(OptionsFlow):
             self.config_entry.data.get(CONF_CONTROL_MODE, CONTROL_MODE_CLIMATE)
             == CONTROL_MODE_HEATING_CURVE
         )
+        cur_calendar = self._cur(CONF_SCHEDULE_CALENDAR, None)
+        calendar_key = (
+            vol.Optional(
+                CONF_SCHEDULE_CALENDAR, description={"suggested_value": cur_calendar}
+            )
+            if cur_calendar
+            else vol.Optional(CONF_SCHEDULE_CALENDAR)
+        )
 
         schema = vol.Schema(
             {
@@ -283,6 +299,36 @@ class VarmestyringOptionsFlow(OptionsFlow):
                         options=PRICE_AREAS,
                         translation_key="price_area",
                         mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                calendar_key: selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="calendar")
+                ),
+                vol.Required(
+                    CONF_DAY_TARGET_TEMP,
+                    default=self._cur(CONF_DAY_TARGET_TEMP, DEFAULT_DAY_TARGET_TEMP),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=16.0,
+                        max=26.0,
+                        step=0.5,
+                        unit_of_measurement="°C",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_PREHEAT_MAX_HOURS,
+                    default=self._cur(
+                        CONF_PREHEAT_MAX_HOURS,
+                        preset.get(CONF_PREHEAT_MAX_HOURS, DEFAULT_PREHEAT_MAX_HOURS),
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0.0,
+                        max=8.0,
+                        step=0.5,
+                        unit_of_measurement="h",
+                        mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
                 vol.Required(

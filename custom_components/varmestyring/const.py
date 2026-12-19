@@ -35,6 +35,9 @@ CONF_PRICE_AREA = "price_area"
 
 # Options / tuning keys
 CONF_TARGET_TEMP = "target_temperature"
+CONF_SCHEDULE_CALENDAR = "schedule_calendar"
+CONF_DAY_TARGET_TEMP = "day_target_temperature"
+CONF_PREHEAT_MAX_HOURS = "preheat_max_hours"
 CONF_BASE_HEATING_CURVE = "base_heating_curve"
 CONF_MIN_SETPOINT = "min_setpoint"
 CONF_MAX_SETPOINT = "max_setpoint"
@@ -61,6 +64,8 @@ DEFAULT_CONTROL_MODE = CONTROL_MODE_CLIMATE
 DEFAULT_EMITTER_PROFILE = EMITTER_MIXED
 DEFAULT_PRICE_AREA = PRICE_AREA_DK1
 DEFAULT_TARGET_TEMP = 21.0
+DEFAULT_DAY_TARGET_TEMP = 22.0
+DEFAULT_PREHEAT_MAX_HOURS = 4.0
 DEFAULT_BASE_HEATING_CURVE = 0.50
 DEFAULT_MIN_CLIMATE_SETPOINT = 18.0
 DEFAULT_MAX_CLIMATE_SETPOINT = 24.0
@@ -87,6 +92,7 @@ EMITTER_PRESETS: dict[str, dict[str, float]] = {
         CONF_MAX_OFFSET: 2.5,
         CONF_PRICE_BOOST_MAX: 1.2,
         CONF_PRICE_CUT_MAX: 1.5,
+        CONF_PREHEAT_MAX_HOURS: 5.0,
     },
     EMITTER_MIXED: {
         CONF_LOOKAHEAD_HOURS: 5.0,
@@ -98,6 +104,7 @@ EMITTER_PRESETS: dict[str, dict[str, float]] = {
         CONF_MAX_OFFSET: 2.0,
         CONF_PRICE_BOOST_MAX: 0.9,
         CONF_PRICE_CUT_MAX: 1.2,
+        CONF_PREHEAT_MAX_HOURS: 4.0,
     },
     EMITTER_RADIATORS: {
         CONF_LOOKAHEAD_HOURS: 3.0,
@@ -109,6 +116,7 @@ EMITTER_PRESETS: dict[str, dict[str, float]] = {
         CONF_MAX_OFFSET: 2.0,
         CONF_PRICE_BOOST_MAX: 0.6,
         CONF_PRICE_CUT_MAX: 0.8,
+        CONF_PREHEAT_MAX_HOURS: 2.0,
     },
 }
 

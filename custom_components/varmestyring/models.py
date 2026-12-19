@@ -49,6 +49,8 @@ class ControllerConfig:
     curve_per_degree: float = 0.08
     min_write_interval_minutes: int = 30
     enable_price_optimization: bool = True
+    day_target_temperature: float | None = None
+    preheat_max_hours: float = 4.0
     solar_threshold_wm2: float = 120.0
     wind_threshold_ms: float = 4.0
     integral_limit: float = 1.5
@@ -74,6 +76,10 @@ class PriceContext:
     max_price_dkk_kwh: float | None = None
     percentile_rank: float | None = None  # 0.0 (cheapest) .. 1.0 (most expensive)
     regime: str = "unavailable"  # cheap | normal | expensive | unavailable
+    morning_avg_price_dkk_kwh: float | None = None
+    preheat_active: bool = False
+    preheat_reason: str = "inactive"
+    next_heating_start: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +101,7 @@ class ControlDecision:
     timestamp: datetime
     indoor_temperature: float
     target_temperature: float
+    base_target_temperature: float
     raw_offset: float
     total_offset: float
     pi_offset: float

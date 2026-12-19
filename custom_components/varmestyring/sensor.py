@@ -55,6 +55,15 @@ SENSORS: tuple[VarmestyringSensorDescription, ...] = (
             "write_reason": d.write_reason,
             "dry_run": c.dry_run,
             "enabled": c.enabled,
+            "effective_target_temperature": d.target_temperature,
+            "base_target_temperature": d.base_target_temperature,
+            "preheat_active": d.price.preheat_active,
+            "preheat_reason": d.price.preheat_reason,
+            "next_heating_start": (
+                d.price.next_heating_start.isoformat()
+                if d.price.next_heating_start
+                else None
+            ),
         },
     ),
     VarmestyringSensorDescription(
@@ -138,6 +147,14 @@ SENSORS: tuple[VarmestyringSensorDescription, ...] = (
             "average_price_dkk_kwh": d.price.average_price_dkk_kwh,
             "min_price_dkk_kwh": d.price.min_price_dkk_kwh,
             "max_price_dkk_kwh": d.price.max_price_dkk_kwh,
+            "morning_avg_price_dkk_kwh": d.price.morning_avg_price_dkk_kwh,
+            "preheat_active": d.price.preheat_active,
+            "preheat_reason": d.price.preheat_reason,
+            "next_heating_start": (
+                d.price.next_heating_start.isoformat()
+                if d.price.next_heating_start
+                else None
+            ),
         },
     ),
     VarmestyringSensorDescription(

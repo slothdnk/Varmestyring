@@ -267,6 +267,123 @@ def _compute_price_offset(
     return raw_shift
 
 
+def _evaluate_morning_preheat(
+    *,
+    now: datetime,
+    indoor_temperature: float,
+    config: ControllerConfig,
+    prices: list[PricePoint],
+    price_ctx: PriceContext,
+    next_heating_start: datetime | None,
+) -> tuple[float, float, float | None, bool, str]:
+    """Compute schedule-aware smart morning pre-heat ahead of setback end.
+
+    When the house is in night setback (e.g. target=19°C) and a scheduled
+    heating window is approaching (e.g. 06:00 or 08:00 with day_target=22°C),
+    compares current pre-dawn electricity prices against the upcoming morning
+    warm-up window (next_heating_start .. +3h):
+      - If pre-dawn power is meaningfully cheaper, shifts warm-up earlier into
+        the cheap hours and allows thermal storage boost up to price_boost_max.
+      - Otherwise, only starts a gentle thermal ramp right before wake-up.
+
+    Returns (effective_target, preheat_price_boost, morning_avg_price, active, reason).
+    """
+    base_target = config.target_temperature
+    day_target = config.day_target_temperature
+
+    if (
+        next_heating_start is None
+        or day_target is None
+        or day_target <= base_target
+        or config.preheat_max_hours <= 0
+    ):
+        return (base_target, 0.0, None, False, "inactive")
+
+    hours_until = (next_heating_start - now).total_seconds() / 3600.0
+    if hours_until <= 0:
+        return (base_target, 0.0, None, False, "inactive")
+
+    # Compute average spot price during the upcoming morning heating peak (start .. start + 3h)
+    morning_end = next_heating_start + timedelta(hours=3)
+    morning_prices = [
+        p.price_dkk_kwh
+        for p in prices
+        if next_heating_start <= p.timestamp < morning_end
+    ]
+    morning_avg = (
+        round(sum(morning_prices) / len(morning_prices), 4)
+        if morning_prices
+        else None
+    )
+
+    if hours_until > config.preheat_max_hours:
+        return (base_target, 0.0, morning_avg, False, "outside_window")
+
+    curr_price = price_ctx.current_price_dkk_kwh
+
+    # 1. Price-driven early pre-heat: current hour is cheaper than upcoming morning peak
+    if (
+        config.enable_price_optimization
+        and curr_price is not None
+        and morning_avg is not None
+        and curr_price < morning_avg * 0.92
+        and (morning_avg - curr_price) >= 0.08
+    ):
+        savings_ratio = clamp(
+            (morning_avg - curr_price) / max(0.25, abs(morning_avg)),
+            0.0,
+            1.0,
+        )
+        # Ramp effective target up to day_target (full day_target once savings >= 15%)
+        ramp = clamp(savings_ratio / 0.15, 0.35, 1.0)
+        effective_target = base_target + (day_target - base_target) * ramp
+
+        # Extra thermal-mass pre-charge boost scaled by savings & pre-dawn rank
+        pre_window = [
+            p.price_dkk_kwh
+            for p in prices
+            if (now - timedelta(minutes=30)) <= p.timestamp < next_heating_start
+        ]
+        if len(pre_window) >= 2 and max(pre_window) - min(pre_window) >= 0.05:
+            cheaper_share = 1.0 - clamp(
+                (curr_price - min(pre_window)) / (max(pre_window) - min(pre_window)),
+                0.0,
+                1.0,
+            )
+            window_factor = 0.5 + 0.5 * cheaper_share
+        else:
+            window_factor = 1.0
+
+        raw_boost = config.price_boost_max * savings_ratio * window_factor
+
+        # Respect comfort guardrail relative to effective_target (day target, NOT 19°C setback!)
+        band = max(0.2, config.comfort_band)
+        overheat = indoor_temperature - effective_target
+        if overheat >= band:
+            preheat_boost = 0.0
+        elif overheat > 0:
+            preheat_boost = raw_boost * (1.0 - overheat / band)
+        else:
+            preheat_boost = raw_boost
+
+        return (effective_target, preheat_boost, morning_avg, True, "cheap_preheat")
+
+    # 2. Gentle thermal lead-in ramp right before wake-up (avoid when power is much pricier now)
+    not_much_pricier = (
+        curr_price is None
+        or morning_avg is None
+        or curr_price <= morning_avg * 1.15
+    )
+    temp_deficit = max(0.0, day_target - indoor_temperature)
+    needed_hours = clamp(temp_deficit / 1.0, 0.0, min(1.5, config.preheat_max_hours))
+    if not_much_pricier and needed_hours > 0.1 and hours_until <= needed_hours:
+        progress = clamp(1.0 - (hours_until / needed_hours) * 0.5, 0.5, 1.0)
+        effective_target = base_target + (day_target - base_target) * progress
+        return (effective_target, 0.0, morning_avg, True, "thermal_ramp")
+
+    return (base_target, 0.0, morning_avg, False, "waiting")
+
+
 def evaluate_control(
     *,
     now: datetime,
@@ -276,6 +393,7 @@ def evaluate_control(
     forecast: list[WeatherPoint],
     prices: list[PricePoint],
     measured_outdoor_temp: float | None = None,
+    next_heating_start: datetime | None = None,
     force_write: bool = False,
 ) -> ControlDecision:
     """Run one complete control step and update `state` in place."""
@@ -286,15 +404,44 @@ def evaluate_control(
         dt_hours = clamp((now - state.last_eval_time).total_seconds() / 3600.0, 0.0, 2.0)
     state.last_eval_time = now
 
-    # 2. Indoor error & deadband
-    error = config.target_temperature - indoor_temperature
+    # 2. Electricity spot price summary + schedule-aware smart morning pre-heat
+    base_price_ctx = summarize_prices(prices=prices, now=now)
+    (
+        effective_target,
+        preheat_boost,
+        morning_avg_price,
+        preheat_active,
+        preheat_reason,
+    ) = _evaluate_morning_preheat(
+        now=now,
+        indoor_temperature=indoor_temperature,
+        config=config,
+        prices=prices,
+        price_ctx=base_price_ctx,
+        next_heating_start=next_heating_start,
+    )
+    price_ctx = PriceContext(
+        current_price_dkk_kwh=base_price_ctx.current_price_dkk_kwh,
+        average_price_dkk_kwh=base_price_ctx.average_price_dkk_kwh,
+        min_price_dkk_kwh=base_price_ctx.min_price_dkk_kwh,
+        max_price_dkk_kwh=base_price_ctx.max_price_dkk_kwh,
+        percentile_rank=base_price_ctx.percentile_rank,
+        regime=base_price_ctx.regime,
+        morning_avg_price_dkk_kwh=morning_avg_price,
+        preheat_active=preheat_active,
+        preheat_reason=preheat_reason,
+        next_heating_start=next_heating_start,
+    )
+
+    # 3. Indoor error & deadband (measured against effective_target)
+    error = effective_target - indoor_temperature
     effective_error = 0.0 if abs(error) <= config.deadband else (
         error - math.copysign(config.deadband, error)
     )
 
     p_term = config.kp * effective_error
 
-    # 3. Weather feedforward from DMI
+    # 4. Weather feedforward from DMI
     weather_ctx = summarize_weather(
         forecast=forecast,
         now=now,
@@ -302,7 +449,7 @@ def evaluate_control(
         measured_outdoor_temp=measured_outdoor_temp,
     )
 
-    # 3a. Outdoor temperature trend feedforward
+    # 4a. Outdoor temperature trend feedforward
     # Cold front incoming (delta < 0) -> positive preheat; warming (delta > 0) -> negative backoff
     forecast_offset = 0.0
     if weather_ctx.outdoor_temp_delta is not None:
@@ -312,13 +459,13 @@ def evaluate_control(
             1.5,
         )
 
-    # 3b. Solar gain reduction (only reduces heat when solar radiation exceeds threshold)
+    # 4b. Solar gain reduction (only reduces heat when solar radiation exceeds threshold)
     solar_offset = 0.0
     if weather_ctx.solar_wm2_avg is not None:
         excess_solar = max(0.0, weather_ctx.solar_wm2_avg - config.solar_threshold_wm2)
         solar_offset = -clamp(config.solar_gain * (excess_solar / 500.0), 0.0, 1.5)
 
-    # 3c. Wind chill / infiltration boost (scaled by indoor-outdoor temp delta)
+    # 4c. Wind chill / infiltration boost (scaled by indoor-outdoor temp delta)
     wind_offset = 0.0
     if weather_ctx.wind_ms_avg is not None:
         excess_wind = max(0.0, weather_ctx.wind_ms_avg - config.wind_threshold_ms)
@@ -327,20 +474,27 @@ def evaluate_control(
             if weather_ctx.outdoor_temp_now is not None
             else 5.0
         )
-        cold_factor = clamp((config.target_temperature - outdoor_ref) / 20.0, 0.0, 1.5)
+        cold_factor = clamp((effective_target - outdoor_ref) / 20.0, 0.0, 1.5)
         wind_offset = clamp(config.wind_gain * excess_wind * cold_factor, 0.0, 1.2)
 
     weather_offset = forecast_offset + solar_offset + wind_offset
 
-    # 4. Electricity spot price shifting (DK1/DK2)
-    price_ctx = summarize_prices(prices=prices, now=now)
-    price_offset = _compute_price_offset(
+    # 5. Electricity spot price shifting (DK1/DK2)
+    regular_price_offset = _compute_price_offset(
         price_ctx=price_ctx,
         indoor_error=error,
         config=config,
     )
+    if preheat_active and preheat_reason == "cheap_preheat":
+        price_offset = clamp(
+            max(regular_price_offset, preheat_boost),
+            -config.price_cut_max,
+            config.price_boost_max,
+        )
+    else:
+        price_offset = regular_price_offset
 
-    # 5. Integral update with conditional anti-windup and faster opposing-sign unwind
+    # 6. Integral update with conditional anti-windup and faster opposing-sign unwind
     # Unwind 2x faster when error opposes stored integral to prevent post-storm/solar overshoot
     unwind_multiplier = 2.0 if (state.integral * effective_error) < 0 else 1.0
     tentative_i = clamp(
@@ -361,20 +515,20 @@ def evaluate_control(
     i_term = state.integral
     pi_offset = p_term + i_term
 
-    # 6. Combine and clamp total offset
+    # 7. Combine and clamp total offset
     raw_offset = pi_offset + weather_offset + price_offset
     total_offset = clamp(raw_offset, -config.max_offset, config.max_offset)
 
-    # 7. Map offset to Vaillant target entity value
+    # 8. Map offset to Vaillant target entity value
     if config.control_mode == CONTROL_MODE_HEATING_CURVE:
         raw_setpoint = config.base_heating_curve + total_offset * config.curve_per_degree
     else:
-        raw_setpoint = config.target_temperature + total_offset
+        raw_setpoint = effective_target + total_offset
 
     clamped_setpoint = clamp(raw_setpoint, config.min_setpoint, config.max_setpoint)
     recommended_setpoint = quantize(clamped_setpoint, config.setpoint_step)
 
-    # 8. Decide whether to write to Vaillant (cloud quota & anti-short-cycling protection)
+    # 9. Decide whether to write to Vaillant (cloud quota & anti-short-cycling protection)
     should_write = False
     write_reason = "unchanged"
 
@@ -411,7 +565,8 @@ def evaluate_control(
     return ControlDecision(
         timestamp=now,
         indoor_temperature=round(indoor_temperature, 2),
-        target_temperature=round(config.target_temperature, 2),
+        target_temperature=round(effective_target, 2),
+        base_target_temperature=round(config.target_temperature, 2),
         raw_offset=round(raw_offset, 3),
         total_offset=round(total_offset, 3),
         pi_offset=round(pi_offset, 3),

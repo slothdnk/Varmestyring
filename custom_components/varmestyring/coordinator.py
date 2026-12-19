@@ -14,12 +14,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_BASE_HEATING_CURVE,
     CONF_COMFORT_BAND,
     CONF_CONTROL_MODE,
     CONF_CURVE_PER_DEGREE,
+    CONF_DAY_TARGET_TEMP,
     CONF_DEADBAND,
     CONF_DRY_RUN,
     CONF_EMITTER_PROFILE,
@@ -37,9 +39,11 @@ from .const import (
     CONF_MIN_WRITE_INTERVAL,
     CONF_NAME,
     CONF_OUTDOOR_SENSOR,
+    CONF_PREHEAT_MAX_HOURS,
     CONF_PRICE_AREA,
     CONF_PRICE_BOOST_MAX,
     CONF_PRICE_CUT_MAX,
+    CONF_SCHEDULE_CALENDAR,
     CONF_SETPOINT_STEP,
     CONF_SOLAR_GAIN,
     CONF_TARGET_ENTITY,
@@ -54,6 +58,7 @@ from .const import (
     DEFAULT_CONTROL_MODE,
     DEFAULT_CURVE_PER_DEGREE,
     DEFAULT_CURVE_STEP,
+    DEFAULT_DAY_TARGET_TEMP,
     DEFAULT_DEADBAND,
     DEFAULT_EMITTER_PROFILE,
     DEFAULT_MAX_CLIMATE_SETPOINT,
@@ -62,6 +67,7 @@ from .const import (
     DEFAULT_MIN_CURVE,
     DEFAULT_MIN_WRITE_INTERVAL,
     DEFAULT_NAME,
+    DEFAULT_PREHEAT_MAX_HOURS,
     DEFAULT_PRICE_AREA,
     DEFAULT_TARGET_TEMP,
     DMI_CACHE_MINUTES,
@@ -217,6 +223,15 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             enable_price_optimization=(
                 self.price_optimization and self.price_area != PRICE_AREA_NONE
             ),
+            day_target_temperature=float(
+                self._get_opt(CONF_DAY_TARGET_TEMP, DEFAULT_DAY_TARGET_TEMP)
+            ),
+            preheat_max_hours=float(
+                self._get_opt(
+                    CONF_PREHEAT_MAX_HOURS,
+                    preset.get(CONF_PREHEAT_MAX_HOURS, DEFAULT_PREHEAT_MAX_HOURS),
+                )
+            ),
         )
 
     async def _async_get_json(
@@ -313,6 +328,28 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             return None
         return self._read_float_sensor(entity_id)
 
+    def _read_next_heating_start(self) -> datetime | None:
+        """Read next scheduled heating window start time from the configured calendar.
+
+        Only returns a timestamp when the calendar is currently `off` (in setback)
+        and exposes a valid future `start_time` attribute.
+        """
+        entity_id = self._get_opt(CONF_SCHEDULE_CALENDAR, None)
+        if not entity_id:
+            return None
+        cal_state = self.hass.states.get(str(entity_id))
+        if cal_state is None or cal_state.state != STATE_OFF:
+            return None
+        raw_start = cal_state.attributes.get("start_time")
+        if not raw_start:
+            return None
+        parsed = dt_util.parse_datetime(str(raw_start))
+        if parsed is None:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt_util.get_default_time_zone())
+        return parsed.astimezone(timezone.utc)
+
     async def _async_apply_to_vaillant(
         self, decision: ControlDecision, now: datetime
     ) -> bool:
@@ -398,6 +435,7 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             return self.data
 
         outdoor_temp = self._read_outdoor_temperature()
+        next_heating_start = self._read_next_heating_start()
         config = self.build_controller_config()
 
         decision = evaluate_control(
@@ -408,6 +446,7 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             forecast=forecast,
             prices=prices,
             measured_outdoor_temp=outdoor_temp,
+            next_heating_start=next_heating_start,
         )
 
         if self.enabled and not self.dry_run and decision.should_write:

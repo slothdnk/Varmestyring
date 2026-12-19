@@ -20,6 +20,7 @@
           "target_entity": "Vaillant-entitet (climate eller varmekurve number)",
           "indoor_sensors": "Indendørs temperaturføler(e)",
           "outdoor_sensor": "Målt udetemperaturføler (valgfri)",
+          "schedule_calendar": "Varmeskema-kalender til smart morgenforvarmning (valgfri)",
           "target_temperature": "Ønsket indendørstemperatur",
           "base_heating_curve": "Basis varmekurve"
         }
@@ -37,6 +38,9 @@
         "data": {
           "emitter_profile": "Varmesystemstype",
           "price_area": "Elprisområde",
+          "schedule_calendar": "Varmeskema-kalender (myVAILLANT-kalender til smart forvarmning)",
+          "day_target_temperature": "Dagtemperatur til morgenforvarmning (°C)",
+          "preheat_max_hours": "Maks. tidlig morgenforvarmning (timer før opvågning)",
           "min_setpoint": "Minimum tilladt sætpunkt / kurve",
           "max_setpoint": "Maksimum tilladt sætpunkt / kurve",
           "setpoint_step": "Afrundingstrin for sætpunkt",

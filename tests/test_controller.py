@@ -252,3 +252,165 @@ def test_heating_curve_control_mode() -> None:
     )
     assert decision.recommended_setpoint > 0.50
     assert quantize(decision.recommended_setpoint, 0.05) == decision.recommended_setpoint
+
+
+def _make_morning_spike_prices(wake_time: datetime, predawn_dkk: float, morning_dkk: float) -> list[PricePoint]:
+    points: list[PricePoint] = []
+    for h in range(-10, 14):
+        ts = wake_time + timedelta(hours=h)
+        if -4 <= h < 0:
+            price = predawn_dkk + (0.05 if h == -4 else 0.0)
+        elif 0 <= h < 3:
+            price = morning_dkk
+        else:
+            price = 1.00
+        points.append(PricePoint(timestamp=ts, price_dkk_kwh=price))
+    return points
+
+
+def test_smart_morning_preheat_triggers_during_cheap_predawn_hours() -> None:
+    wake_time = datetime(2026, 12, 20, 7, 0, tzinfo=timezone.utc)
+    now = wake_time - timedelta(hours=3)  # 04:00 (3h before wake-up)
+
+    cfg = ControllerConfig(
+        control_mode=CONTROL_MODE_HEATING_CURVE,
+        target_temperature=19.0,  # night setback active!
+        day_target_temperature=22.0,
+        preheat_max_hours=4.0,
+        base_heating_curve=1.1,
+        min_setpoint=0.7,
+        max_setpoint=1.5,
+        setpoint_step=0.05,
+        price_boost_max=1.5,
+        enable_price_optimization=True,
+    )
+    prices = _make_morning_spike_prices(wake_time, predawn_dkk=0.35, morning_dkk=2.40)
+
+    decision = evaluate_control(
+        now=now,
+        indoor_temperature=20.4,  # above 19°C setback, below 22°C day target
+        config=cfg,
+        state=ControllerState(),
+        forecast=_make_flat_forecast(now),
+        prices=prices,
+        next_heating_start=wake_time,
+    )
+
+    assert decision.price.preheat_active is True
+    assert decision.price.preheat_reason == "cheap_preheat"
+    assert decision.base_target_temperature == 19.0
+    assert decision.target_temperature == 22.0
+    assert decision.price.morning_avg_price_dkk_kwh == pytest.approx(2.40, abs=0.01)
+    assert decision.price_offset > 1.0
+    assert decision.recommended_setpoint > 1.1
+
+
+def test_smart_morning_preheat_waits_outside_lead_window() -> None:
+    wake_time = datetime(2026, 12, 20, 7, 0, tzinfo=timezone.utc)
+    now = wake_time - timedelta(hours=6)  # 01:00 (outside 4h preheat window)
+
+    cfg = ControllerConfig(
+        target_temperature=19.0,
+        day_target_temperature=22.0,
+        preheat_max_hours=4.0,
+        price_boost_max=1.5,
+        enable_price_optimization=True,
+    )
+    prices = _make_morning_spike_prices(wake_time, predawn_dkk=0.35, morning_dkk=2.40)
+
+    decision = evaluate_control(
+        now=now,
+        indoor_temperature=20.5,
+        config=cfg,
+        state=ControllerState(),
+        forecast=_make_flat_forecast(now),
+        prices=prices,
+        next_heating_start=wake_time,
+    )
+
+    assert decision.price.preheat_active is False
+    assert decision.price.preheat_reason == "outside_window"
+    assert decision.target_temperature == 19.0
+
+
+def test_smart_morning_preheat_skips_when_predawn_is_more_expensive() -> None:
+    wake_time = datetime(2026, 12, 20, 7, 0, tzinfo=timezone.utc)
+    now = wake_time - timedelta(hours=2)  # 05:00
+
+    cfg = ControllerConfig(
+        target_temperature=19.0,
+        day_target_temperature=22.0,
+        preheat_max_hours=4.0,
+        price_boost_max=1.5,
+        enable_price_optimization=True,
+    )
+    # Pre-dawn is EXPENSIVE (2.00) and morning is CHEAP (0.40) -> do NOT pre-heat early!
+    prices = _make_morning_spike_prices(wake_time, predawn_dkk=2.00, morning_dkk=0.40)
+
+    decision = evaluate_control(
+        now=now,
+        indoor_temperature=20.2,
+        config=cfg,
+        state=ControllerState(),
+        forecast=_make_flat_forecast(now),
+        prices=prices,
+        next_heating_start=wake_time,
+    )
+
+    assert decision.price.preheat_active is False
+    assert decision.target_temperature == 19.0
+
+
+def test_smart_morning_preheat_thermal_ramp_on_flat_prices() -> None:
+    wake_time = datetime(2026, 12, 20, 7, 0, tzinfo=timezone.utc)
+    now = wake_time - timedelta(hours=1)  # 06:00 (1h before wake-up)
+
+    cfg = ControllerConfig(
+        target_temperature=19.0,
+        day_target_temperature=22.0,
+        preheat_max_hours=4.0,
+        enable_price_optimization=True,
+    )
+    prices = _make_morning_spike_prices(wake_time, predawn_dkk=1.00, morning_dkk=1.00)
+
+    decision = evaluate_control(
+        now=now,
+        indoor_temperature=19.8,  # 2.2°C below 22°C day target -> needs warm-up
+        config=cfg,
+        state=ControllerState(),
+        forecast=_make_flat_forecast(now),
+        prices=prices,
+        next_heating_start=wake_time,
+    )
+
+    assert decision.price.preheat_active is True
+    assert decision.price.preheat_reason == "thermal_ramp"
+    assert decision.target_temperature > 20.5
+
+
+def test_smart_morning_preheat_respects_day_comfort_guardrail() -> None:
+    wake_time = datetime(2026, 12, 20, 7, 0, tzinfo=timezone.utc)
+    now = wake_time - timedelta(hours=2)
+
+    cfg = ControllerConfig(
+        target_temperature=19.0,
+        day_target_temperature=22.0,
+        preheat_max_hours=4.0,
+        comfort_band=0.8,
+        price_boost_max=1.5,
+        enable_price_optimization=True,
+    )
+    prices = _make_morning_spike_prices(wake_time, predawn_dkk=0.30, morning_dkk=2.50)
+
+    decision = evaluate_control(
+        now=now,
+        indoor_temperature=22.9,  # already > 22.0 + 0.8 comfort band!
+        config=cfg,
+        state=ControllerState(),
+        forecast=_make_flat_forecast(now),
+        prices=prices,
+        next_heating_start=wake_time,
+    )
+
+    assert decision.price.preheat_active is True
+    assert decision.price_offset == 0.0
