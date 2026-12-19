@@ -95,7 +95,8 @@
       "pi_offset": { "name": "PI-korrektion" },
       "weather_offset": { "name": "DMI vejr-korrektion" },
       "price_offset": { "name": "Elpris-korrektion" },
-      "spot_price": { "name": "El-spotpris" }
+      "spot_price": { "name": "El-spotpris" },
+      "ml_mpc_offset": { "name": "AI / MPC optimal korrektion" }
     },
     "number": {
       "target_temperature": { "name": "Ønsket indendørstemperatur" }
@@ -104,7 +105,8 @@
       "enabled": { "name": "Aktiv styring" },
       "dry_run": { "name": "Prøvekørsel (Dry Run)" },
       "price_optimization": { "name": "Elpris-optimering" },
-      "adaptive_learning": { "name": "Adaptiv vejrlæring" }
+      "adaptive_learning": { "name": "Adaptiv vejrlæring" },
+      "ml_mpc_optimizer": { "name": "AI / MPC 24t optimering" }
     },
     "button": {
       "force_recalculate": { "name": "Genberegn nu" },

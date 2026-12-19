@@ -181,6 +181,32 @@ SENSORS: tuple[VarmestyringSensorDescription, ...] = (
             "average_price_dkk_kwh": d.price.average_price_dkk_kwh,
         },
     ),
+    VarmestyringSensorDescription(
+        key="ml_mpc_offset",
+        translation_key="ml_mpc_offset",
+        name="AI / MPC optimal offset",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        icon="mdi:robot-outline",
+        value_fn=lambda _c, d: d.mpc.optimal_offset,
+        attrs_fn=lambda _c, d: {
+            "enabled": d.mpc.enabled,
+            "model_confidence_pct": round(d.mpc.model_confidence * 100.0, 1),
+            "mpc_blend_weight_pct": round(d.mpc.blend_weight * 100.0, 1),
+            "samples": d.mpc.samples,
+            "prediction_rmse_c": d.mpc.prediction_rmse_c,
+            "predicted_indoor_1h": d.mpc.predicted_indoor_1h,
+            "predicted_indoor_6h": d.mpc.predicted_indoor_6h,
+            "planned_offsets_6h": d.mpc.planned_offsets_6h,
+            "estimated_24h_cost_savings_pct": d.mpc.estimated_cost_savings_pct,
+            "learned_bias": d.mpc.learned_bias,
+            "learned_heat_gain": d.mpc.learned_heat_gain,
+            "learned_envelope_loss": d.mpc.learned_envelope_loss,
+            "learned_solar_gain": d.mpc.learned_solar_gain,
+            "wind_chill_map": d.mpc.wind_chill_map,
+            "wind_dir_samples": d.mpc.wind_dir_samples,
+        },
+    ),
 )
 
 

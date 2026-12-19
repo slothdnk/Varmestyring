@@ -95,7 +95,8 @@
       "pi_offset": { "name": "PI feedback offset" },
       "weather_offset": { "name": "DMI weather offset" },
       "price_offset": { "name": "Spot price offset" },
-      "spot_price": { "name": "Electricity spot price" }
+      "spot_price": { "name": "Electricity spot price" },
+      "ml_mpc_offset": { "name": "AI / MPC optimal offset" }
     },
     "number": {
       "target_temperature": { "name": "Target indoor temperature" }
@@ -104,7 +105,8 @@
       "enabled": { "name": "Active control" },
       "dry_run": { "name": "Dry run (shadow mode)" },
       "price_optimization": { "name": "Spot price optimization" },
-      "adaptive_learning": { "name": "Adaptive weather learning" }
+      "adaptive_learning": { "name": "Adaptive weather learning" },
+      "ml_mpc_optimizer": { "name": "AI / MPC 24h optimizer" }
     },
     "button": {
       "force_recalculate": { "name": "Recalculate now" },

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class ControllerConfig:
     exposed_wind_half_width_deg: float = 45.0
     exposed_wind_multiplier: float = 1.6
     enable_adaptive_learning: bool = True
+    enable_ml_mpc: bool = True
     price_boost_max: float = 0.9
     price_cut_max: float = 1.2
     comfort_band: float = 0.8
@@ -78,6 +80,12 @@ class ControllerState:
     exposed_wind_samples: int = 0
     baseline_wind_samples: int = 0
     solar_samples: int = 0
+    # Local ML thermal model (ThermalModelRLS) & previous step observation for RLS update
+    thermal_model: Any = None
+    prev_indoor_temp: float | None = None
+    prev_features: list[float] | None = None
+    prev_wind_ms: float = 0.0
+    prev_wind_dir_deg: float | None = None
 
 
 @dataclass(frozen=True)
@@ -114,7 +122,35 @@ class WeatherContext:
     exposed_wind_samples: int = 0
     baseline_wind_samples: int = 0
     solar_samples: int = 0
+    # Local ML thermal model (ThermalModelRLS) & previous step observation for RLS update
+    thermal_model: Any = None
+    prev_indoor_temp: float | None = None
+    prev_features: list[float] | None = None
+    prev_wind_ms: float = 0.0
+    prev_wind_dir_deg: float | None = None
     forecast_hours_available: int = 0
+
+
+@dataclass(frozen=True)
+class MpcContext:
+    """Summary of the local ML thermal model and 24-hour MPC plan."""
+
+    enabled: bool = False
+    optimal_offset: float | None = None
+    blend_weight: float = 0.0
+    model_confidence: float = 0.0
+    samples: int = 0
+    prediction_rmse_c: float | None = None
+    predicted_indoor_1h: float | None = None
+    predicted_indoor_6h: float | None = None
+    planned_offsets_6h: list[float] = field(default_factory=list)
+    estimated_cost_savings_pct: float = 0.0
+    learned_bias: float | None = None
+    learned_heat_gain: float | None = None
+    learned_envelope_loss: float | None = None
+    learned_solar_gain: float | None = None
+    wind_chill_map: dict[str, float] = field(default_factory=dict)
+    wind_dir_samples: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -140,3 +176,4 @@ class ControlDecision:
     write_reason: str
     weather: WeatherContext = field(default_factory=WeatherContext)
     price: PriceContext = field(default_factory=PriceContext)
+    mpc: MpcContext = field(default_factory=MpcContext)

@@ -54,6 +54,14 @@ async def async_setup_entry(
                 icon="mdi:brain",
                 attr_name="adaptive_learning",
             ),
+            VarmestyringToggleSwitch(
+                coordinator=coordinator,
+                entry=entry,
+                key="ml_mpc_optimizer",
+                name="AI / MPC 24h optimizer",
+                icon="mdi:robot-outline",
+                attr_name="ml_mpc_enabled",
+            ),
         ]
     )
 

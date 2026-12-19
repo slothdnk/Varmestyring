@@ -9,7 +9,7 @@ from typing import Any
 import aiohttp
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import STATE_OFF, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -27,6 +27,7 @@ from .const import (
     CONF_DRY_RUN,
     CONF_EMITTER_PROFILE,
     CONF_ENABLE_ADAPTIVE_LEARNING,
+    CONF_ENABLE_ML_MPC,
     CONF_ENABLE_PRICE_OPT,
     CONF_EXPOSED_WIND_DIR,
     CONF_EXPOSED_WIND_HALF_WIDTH,
@@ -86,6 +87,7 @@ from .const import (
 )
 from .controller import aggregate_indoor_temperatures, evaluate_control
 from .dmi import DmiForecastClient
+from .ml_mpc import ThermalModelRLS
 from .models import (
     ControlDecision,
     ControllerConfig,
@@ -135,6 +137,9 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
         )
         self.adaptive_learning: bool = bool(
             self._get_opt(CONF_ENABLE_ADAPTIVE_LEARNING, True)
+        )
+        self.ml_mpc_enabled: bool = bool(
+            self._get_opt(CONF_ENABLE_ML_MPC, True)
         )
         self.target_temperature: float = float(
             self._get_opt(CONF_TARGET_TEMP, DEFAULT_TARGET_TEMP)
@@ -235,6 +240,7 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
                 )
             ),
             enable_adaptive_learning=self.adaptive_learning,
+            enable_ml_mpc=self.ml_mpc_enabled,
             price_boost_max=float(
                 self._get_opt(CONF_PRICE_BOOST_MAX, preset[CONF_PRICE_BOOST_MAX])
             ),
@@ -358,27 +364,34 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             return None
         return self._read_float_sensor(entity_id)
 
-    def _read_next_heating_start(self) -> datetime | None:
-        """Read next scheduled heating window start time from the configured calendar.
+    def _read_schedule_window(self) -> tuple[datetime | None, datetime | None]:
+        """Read (next_heating_start, current_heating_end) from the configured calendar.
 
-        Only returns a timestamp when the calendar is currently `off` (in setback)
-        and exposes a valid future `start_time` attribute.
+        - When calendar is `off` (in setback): returns (start_time_utc, None)
+        - When calendar is `on` (active heating): returns (None, end_time_utc)
         """
         entity_id = self._get_opt(CONF_SCHEDULE_CALENDAR, None)
         if not entity_id:
-            return None
+            return (None, None)
         cal_state = self.hass.states.get(str(entity_id))
-        if cal_state is None or cal_state.state != STATE_OFF:
-            return None
-        raw_start = cal_state.attributes.get("start_time")
-        if not raw_start:
-            return None
-        parsed = dt_util.parse_datetime(str(raw_start))
-        if parsed is None:
-            return None
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=dt_util.get_default_time_zone())
-        return parsed.astimezone(timezone.utc)
+        if cal_state is None:
+            return (None, None)
+
+        def _parse_local(raw: Any) -> datetime | None:
+            if not raw:
+                return None
+            parsed = dt_util.parse_datetime(str(raw))
+            if parsed is None:
+                return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=dt_util.get_default_time_zone())
+            return parsed.astimezone(timezone.utc)
+
+        if cal_state.state == STATE_OFF:
+            return (_parse_local(cal_state.attributes.get("start_time")), None)
+        if cal_state.state == STATE_ON:
+            return (None, _parse_local(cal_state.attributes.get("end_time")))
+        return (None, None)
 
     async def _async_apply_to_vaillant(
         self, decision: ControlDecision, now: datetime
@@ -469,11 +482,14 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
         st.exposed_wind_samples = int(saved.get("exposed_wind_samples", 0))
         st.baseline_wind_samples = int(saved.get("baseline_wind_samples", 0))
         st.solar_samples = int(saved.get("solar_samples", 0))
+        if isinstance(saved.get("thermal_model"), dict):
+            st.thermal_model = ThermalModelRLS.from_dict(saved["thermal_model"])
         self._last_saved_learning_sig = self._learning_signature()
-        _LOGGER.debug("Loaded persisted Varmestyring learned weather state: %s", saved)
+        _LOGGER.debug("Loaded persisted Varmestyring learned state")
 
     def _learning_signature(self) -> tuple[Any, ...]:
         st = self.controller_state
+        tm_samples = st.thermal_model.samples if isinstance(st.thermal_model, ThermalModelRLS) else 0
         return (
             st.learned_wind_gain,
             st.learned_exposed_wind_multiplier,
@@ -481,15 +497,16 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             st.exposed_wind_samples,
             st.baseline_wind_samples,
             st.solar_samples,
+            tm_samples,
         )
 
     async def _async_save_learned_state(self) -> None:
-        """Persist adaptive weather gains when they change."""
+        """Persist adaptive weather gains and ML thermal model when updated."""
         sig = self._learning_signature()
         if sig == self._last_saved_learning_sig:
             return
         st = self.controller_state
-        payload = {
+        payload: dict[str, Any] = {
             "learned_wind_gain": st.learned_wind_gain,
             "learned_exposed_wind_multiplier": st.learned_exposed_wind_multiplier,
             "learned_solar_gain": st.learned_solar_gain,
@@ -497,6 +514,8 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             "baseline_wind_samples": st.baseline_wind_samples,
             "solar_samples": st.solar_samples,
         }
+        if isinstance(st.thermal_model, ThermalModelRLS):
+            payload["thermal_model"] = st.thermal_model.to_dict()
         try:
             await self._store.async_save(payload)
             self._last_saved_learning_sig = sig
@@ -504,7 +523,7 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             _LOGGER.warning("Could not save Varmestyring learned state: %s", err)
 
     async def async_reset_learned_weather(self) -> None:
-        """Reset all adaptively learned weather gains back to configured defaults."""
+        """Reset all adaptively learned weather gains and ML thermal model."""
         st = self.controller_state
         st.learned_wind_gain = None
         st.learned_exposed_wind_multiplier = None
@@ -512,6 +531,9 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
         st.exposed_wind_samples = 0
         st.baseline_wind_samples = 0
         st.solar_samples = 0
+        st.thermal_model = None
+        st.prev_indoor_temp = None
+        st.prev_features = None
         await self._async_save_learned_state()
         await self.async_request_refresh()
 
@@ -536,7 +558,7 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             return self.data
 
         outdoor_temp = self._read_outdoor_temperature()
-        next_heating_start = self._read_next_heating_start()
+        next_heating_start, current_heating_end = self._read_schedule_window()
         config = self.build_controller_config()
 
         decision = evaluate_control(
@@ -548,6 +570,7 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             prices=prices,
             measured_outdoor_temp=outdoor_temp,
             next_heating_start=next_heating_start,
+            current_heating_end=current_heating_end,
             allow_learning=(self.enabled and not self.dry_run),
         )
         await self._async_save_learned_state()

@@ -18,10 +18,17 @@ import math
 from statistics import median
 
 from .const import CONTROL_MODE_HEATING_CURVE
+from .ml_mpc import (
+    ThermalModelRLS,
+    build_feature_vector,
+    default_prior_theta,
+    solve_mpc_24h,
+)
 from .models import (
     ControlDecision,
     ControllerConfig,
     ControllerState,
+    MpcContext,
     PriceContext,
     PricePoint,
     WeatherContext,
@@ -557,6 +564,7 @@ def evaluate_control(
     prices: list[PricePoint],
     measured_outdoor_temp: float | None = None,
     next_heating_start: datetime | None = None,
+    current_heating_end: datetime | None = None,
     allow_learning: bool = True,
     force_write: bool = False,
 ) -> ControlDecision:
@@ -760,9 +768,92 @@ def evaluate_control(
     i_term = state.integral
     pi_offset = p_term + i_term
 
-    # 7. Combine and clamp total offset
-    raw_offset = pi_offset + weather_offset + price_offset
+    # 7. Combine classical offset with local ML (RLS) + 24h Bellman MPC optimizer
+    classical_offset = pi_offset + weather_offset + price_offset
+
+    # Ensure ThermalModelRLS is initialized with this house's directional wind prior
+    if not isinstance(state.thermal_model, ThermalModelRLS):
+        prior = default_prior_theta(
+            exposed_dir_deg=config.exposed_wind_direction_deg,
+            exposed_half_width_deg=config.exposed_wind_half_width_deg,
+            exposed_multiplier=config.exposed_wind_multiplier,
+        )
+        state.thermal_model = ThermalModelRLS(theta=list(prior), prior=list(prior))
+
+    model: ThermalModelRLS = state.thermal_model
+
+    # 7a. Online RLS training step using previous tick's (state, action, weather) -> observed dT/dt
+    if (
+        allow_learning
+        and config.enable_adaptive_learning
+        and state.prev_indoor_temp is not None
+        and state.prev_features is not None
+        and dt_hours >= 0.15
+    ):
+        observed_rate = (indoor_temperature - state.prev_indoor_temp) / dt_hours
+        model.update(
+            features=state.prev_features,
+            observed_rate_c_per_h=observed_rate,
+            dt_hours=dt_hours,
+            wind_ms=state.prev_wind_ms,
+            wind_dir_deg=state.prev_wind_dir_deg,
+        )
+
+    # Compute last applied control shift u for MPC smoothness & next RLS update
+    if state.last_written_setpoint is not None:
+        if config.control_mode == CONTROL_MODE_HEATING_CURVE:
+            last_u = (
+                state.last_written_setpoint - config.base_heating_curve
+            ) / max(0.01, config.curve_per_degree)
+        else:
+            last_u = state.last_written_setpoint - effective_target
+    else:
+        last_u = clamp(classical_offset, -config.max_offset, config.max_offset)
+
+    # 7b. Run 24-hour Bellman DP MPC optimizer
+    mpc_plan = solve_mpc_24h(
+        now=now,
+        indoor_temperature=indoor_temperature,
+        model=model,
+        forecast=forecast,
+        prices=prices,
+        current_target=config.target_temperature,
+        day_target=config.day_target_temperature,
+        max_offset=config.max_offset,
+        price_boost_max=config.price_boost_max,
+        comfort_band=config.comfort_band,
+        enable_price_optimization=config.enable_price_optimization,
+        next_heating_start=next_heating_start,
+        current_heating_end=current_heating_end,
+        last_u=clamp(last_u, -config.max_offset, config.max_offset),
+        horizon=24,
+    )
+
+    # Smooth confidence-weighted blending (max 80% MPC + 20% PI safety trim)
+    mpc_weight = (
+        round(0.80 * mpc_plan.model_confidence, 3) if config.enable_ml_mpc else 0.0
+    )
+    raw_offset = (1.0 - mpc_weight) * classical_offset + mpc_weight * mpc_plan.optimal_offset
     total_offset = clamp(raw_offset, -config.max_offset, config.max_offset)
+
+    mpc_ctx = MpcContext(
+        enabled=config.enable_ml_mpc,
+        optimal_offset=mpc_plan.optimal_offset,
+        blend_weight=mpc_weight,
+        model_confidence=mpc_plan.model_confidence,
+        samples=mpc_plan.samples,
+        prediction_rmse_c=mpc_plan.prediction_rmse_c,
+        predicted_indoor_1h=mpc_plan.predicted_indoor_1h,
+        predicted_indoor_6h=mpc_plan.predicted_indoor_6h,
+        planned_offsets_6h=mpc_plan.planned_offsets_6h,
+        estimated_cost_savings_pct=mpc_plan.estimated_cost_savings_pct,
+        learned_bias=round(model.theta[0], 4),
+        learned_heat_gain=round(model.theta[1], 4),
+        learned_envelope_loss=round(model.theta[2], 4),
+        learned_solar_gain=round(model.theta[3], 4),
+        wind_chill_map=mpc_plan.wind_chill_map,
+        wind_dir_samples=mpc_plan.wind_dir_samples,
+    )
 
     # 8. Map offset to Vaillant target entity value
     if config.control_mode == CONTROL_MODE_HEATING_CURVE:
@@ -807,6 +898,38 @@ def evaluate_control(
             should_write = False
             write_reason = "rate_limited"
 
+    # Snapshot current features for the next tick's RLS thermal model update
+    active_setpoint = (
+        recommended_setpoint
+        if (should_write and allow_learning) or state.last_written_setpoint is None
+        else state.last_written_setpoint
+    )
+    if config.control_mode == CONTROL_MODE_HEATING_CURVE:
+        u_for_next = (active_setpoint - config.base_heating_curve) / max(
+            0.01, config.curve_per_degree
+        )
+    else:
+        u_for_next = active_setpoint - effective_target
+
+    cur_outdoor = (
+        weather_ctx.outdoor_temp_now
+        if weather_ctx.outdoor_temp_now is not None
+        else 5.0
+    )
+    cur_wind = weather_ctx.wind_ms_avg if weather_ctx.wind_ms_avg is not None else 0.0
+    cur_solar = weather_ctx.solar_wm2_avg if weather_ctx.solar_wm2_avg is not None else 0.0
+    state.prev_indoor_temp = indoor_temperature
+    state.prev_wind_ms = cur_wind
+    state.prev_wind_dir_deg = weather_ctx.wind_dir_deg_avg
+    state.prev_features = build_feature_vector(
+        control_u=u_for_next,
+        indoor_temp=indoor_temperature,
+        outdoor_temp=cur_outdoor,
+        solar_wm2=cur_solar,
+        wind_ms=cur_wind,
+        wind_dir_deg=weather_ctx.wind_dir_deg_avg,
+    )
+
     return ControlDecision(
         timestamp=now,
         indoor_temperature=round(indoor_temperature, 2),
@@ -827,4 +950,5 @@ def evaluate_control(
         write_reason=write_reason,
         weather=weather_ctx,
         price=price_ctx,
+        mpc=mpc_ctx,
     )
