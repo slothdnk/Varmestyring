@@ -384,7 +384,9 @@ def _build_hourly_target_horizon(
         and next_heating_start is not None
     )
     active_day_target = day_target if day_target is not None else current_target
-    setback_target = current_target if is_currently_setback else max(18.0, active_day_target - 3.0)
+    setback_target = (
+        current_target if is_currently_setback else max(18.0, active_day_target - 1.5)
+    )
 
     schedule: list[tuple[float, bool]] = []
     for h in range(horizon):
@@ -431,9 +433,10 @@ def solve_mpc_24h(
     t_min, t_step, n_states = 17.0, 0.25, 33
     temps = [t_min + i * t_step for i in range(n_states)]
 
-    # Discretize control offset u in [-max_offset .. +max_offset] (step 0.25°C)
-    u_lim = max(0.5, min(max_offset, 2.5))
-    n_u = int(round((2.0 * u_lim) / 0.25)) + 1
+    # Discretize control offset u in [-max_offset .. +max_offset] (up to 4.0°C, 17-21 levels)
+    u_lim = max(0.5, min(max_offset, 4.0))
+    u_step = 0.25 if u_lim <= 2.5 else 0.35
+    n_u = int(round((2.0 * u_lim) / u_step)) + 1
     controls = [round(-u_lim + i * (2.0 * u_lim / max(1, n_u - 1)), 3) for i in range(n_u)]
 
     base_hour = now.replace(minute=0, second=0, microsecond=0)
