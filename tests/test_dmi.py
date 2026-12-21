@@ -99,26 +99,19 @@ def test_parse_coverage_json_instantaneous_radiation() -> None:
     assert points[1].solar_radiation_wm2 == 0.0
 
 
-def test_dmi_client_caches_metadata_and_queries_position() -> None:
+def test_dmi_client_uses_single_position_request_by_default() -> None:
     calls: list[tuple[str, dict | None]] = []
 
     async def fake_fetcher(url: str, params: dict | None) -> dict:
         calls.append((url, params))
-        if params is None:
-            return {
-                "parameter_names": {
-                    "temperature-2m": {},
-                    "wind-speed-10m": {},
-                    "global-radiation-flux": {},
-                }
-            }
         return {
             "domain": {"axes": {"t": {"values": ["2026-12-18T12:00:00Z"]}}},
             "parameters": {"temperature-2m": {"unit": {"symbol": "K"}}},
             "ranges": {
                 "temperature-2m": {"values": [278.15]},
                 "wind-speed-10m": {"values": [4.5]},
-                "global-radiation-flux": {"values": [150.0]},
+                "wind-dir-10m": {"values": [180.0]},
+                "downward-short-wave-radiation-flux-instant": {"values": [150.0]},
             },
         }
 
@@ -130,8 +123,26 @@ def test_dmi_client_caches_metadata_and_queries_position() -> None:
 
     assert len(pts1) == 1
     assert pts1[0].temperature_c == pytest.approx(5.0)
+    assert pts1[0].wind_direction_deg == pytest.approx(180.0)
     assert len(pts2) == 1
-    # Metadata fetched once, position fetched twice
-    assert len(calls) == 3
-    assert calls[1][1]["coords"] == "POINT(12.56830 55.67610)"
-    assert calls[1][1]["crs"] == "crs84"
+    # Only 1 position call per fetch — zero redundant metadata burst calls
+    assert len(calls) == 2
+    assert calls[0][1]["coords"] == "POINT(12.56830 55.67610)"
+    assert calls[0][1]["crs"] == "crs84"
+
+
+def test_dmi_client_does_not_probe_metadata_on_429() -> None:
+    calls: list[tuple[str, dict | None]] = []
+
+    class FakeHttp429(Exception):
+        status = 429
+
+    async def rate_limited_fetcher(url: str, params: dict | None) -> dict:
+        calls.append((url, params))
+        raise FakeHttp429("Too Many Requests")
+
+    client = DmiForecastClient(rate_limited_fetcher)
+    with pytest.raises(FakeHttp429):
+        asyncio.run(client.async_fetch_forecast(57.08178, 10.12321))
+    # Must NOT fire a second metadata request after a 429
+    assert len(calls) == 1

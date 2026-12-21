@@ -82,10 +82,15 @@ from .const import (
     DMI_CACHE_MINUTES,
     DOMAIN,
     EMITTER_PRESETS,
+    MAX_SENSOR_ESTIMATION_HOURS,
     PRICE_AREA_NONE,
     PRICES_CACHE_MINUTES,
 )
-from .controller import aggregate_indoor_temperatures, evaluate_control
+from .controller import (
+    aggregate_indoor_temperatures,
+    estimate_indoor_during_outage,
+    evaluate_control,
+)
 from .dmi import DmiForecastClient
 from .ml_mpc import ThermalModelRLS
 from .models import (
@@ -126,8 +131,18 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
         self._last_saved_learning_sig: tuple[Any, ...] | None = None
         self._cached_forecast: list[WeatherPoint] = []
         self._forecast_updated_at: datetime | None = None
+        self._dmi_backoff_until: datetime | None = None
+        self._dmi_429_streak: int = 0
         self._cached_prices: list[PricePoint] = []
         self._prices_updated_at: datetime | None = None
+        self._prices_backoff_until: datetime | None = None
+        self._prices_429_streak: int = 0
+
+        # Last valid indoor sensor state for graceful ML-estimated bridging during BLE/Zigbee dropouts
+        self._last_valid_indoor_temp: float | None = None
+        self._last_valid_indoor_time: datetime | None = None
+        self._estimated_indoor_temp: float | None = None
+        self._last_estimate_time: datetime | None = None
 
         # Runtime mutable controls (restored by number/switch entities on startup)
         self.enabled: bool = True
@@ -275,17 +290,23 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
     ) -> dict[str, Any]:
         """Perform an HTTP GET returning JSON using HA's shared aiohttp session."""
         timeout = aiohttp.ClientTimeout(total=20)
-        async with self._session.get(url, params=params, timeout=timeout) as resp:
+        headers = {"User-Agent": "Varmestyring-HA/2.0.2"}
+        async with self._session.get(
+            url, params=params, headers=headers, timeout=timeout
+        ) as resp:
             resp.raise_for_status()
             return await resp.json(content_type=None)
 
     async def _async_refresh_dmi(self, now: datetime) -> list[WeatherPoint]:
-        """Refresh DMI HARMONIE forecast if cache has expired."""
+        """Refresh DMI HARMONIE forecast with 2h cache and 429 exponential backoff."""
         if (
             self._forecast_updated_at is not None
             and (now - self._forecast_updated_at) < timedelta(minutes=DMI_CACHE_MINUTES)
             and self._cached_forecast
         ):
+            return self._cached_forecast
+
+        if self._dmi_backoff_until is not None and now < self._dmi_backoff_until:
             return self._cached_forecast
 
         lat = float(self.entry.data.get(CONF_LATITUDE, self.hass.config.latitude))
@@ -295,19 +316,33 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             if points:
                 self._cached_forecast = points
                 self._forecast_updated_at = now
+                self._dmi_429_streak = 0
+                self._dmi_backoff_until = None
                 _LOGGER.debug(
                     "Fetched %d DMI HARMONIE hourly forecast points", len(points)
                 )
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning(
-                "Failed to fetch DMI forecast (using %d cached points): %s",
-                len(self._cached_forecast),
-                err,
-            )
+            status = getattr(err, "status", None)
+            if status == 429:
+                self._dmi_429_streak = min(self._dmi_429_streak + 1, 3)
+                backoff_min = 30 * (2 ** (self._dmi_429_streak - 1))  # 30, 60, 120 min
+                self._dmi_backoff_until = now + timedelta(minutes=backoff_min)
+                _LOGGER.warning(
+                    "DMI rate-limited (HTTP 429); backing off %d min and using %d cached points",
+                    backoff_min,
+                    len(self._cached_forecast),
+                )
+            else:
+                self._dmi_backoff_until = now + timedelta(minutes=15)
+                _LOGGER.warning(
+                    "Failed to fetch DMI forecast (using %d cached points): %s",
+                    len(self._cached_forecast),
+                    err,
+                )
         return self._cached_forecast
 
     async def _async_refresh_prices(self, now: datetime) -> list[PricePoint]:
-        """Refresh Energi Data Service DayAheadPrices if cache has expired."""
+        """Refresh Energi Data Service DayAheadPrices with 1h cache and 429 backoff."""
         if self.price_area == PRICE_AREA_NONE:
             return []
 
@@ -318,6 +353,9 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
         ):
             return self._cached_prices
 
+        if self._prices_backoff_until is not None and now < self._prices_backoff_until:
+            return self._cached_prices
+
         try:
             points = await self._price_client.async_fetch_prices(
                 self.price_area, now=now
@@ -325,16 +363,30 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             if points:
                 self._cached_prices = points
                 self._prices_updated_at = now
+                self._prices_429_streak = 0
+                self._prices_backoff_until = None
                 _LOGGER.debug(
                     "Fetched %d hourly %s spot prices", len(points), self.price_area
                 )
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning(
-                "Failed to fetch %s spot prices (using %d cached points): %s",
-                self.price_area,
-                len(self._cached_prices),
-                err,
-            )
+            status = getattr(err, "status", None)
+            if status == 429:
+                self._prices_429_streak = min(self._prices_429_streak + 1, 3)
+                backoff_min = 30 * (2 ** (self._prices_429_streak - 1))
+                self._prices_backoff_until = now + timedelta(minutes=backoff_min)
+                _LOGGER.warning(
+                    "Energi Data Service rate-limited (HTTP 429); backing off %d min (using %d cached points)",
+                    backoff_min,
+                    len(self._cached_prices),
+                )
+            else:
+                self._prices_backoff_until = now + timedelta(minutes=15)
+                _LOGGER.warning(
+                    "Failed to fetch %s spot prices (using %d cached points): %s",
+                    self.price_area,
+                    len(self._cached_prices),
+                    err,
+                )
         return self._cached_prices
 
     def _read_float_sensor(self, entity_id: str) -> float | None:
@@ -540,7 +592,9 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
     async def async_force_recalculate(self) -> None:
         """Immediately refresh weather/prices and run a control evaluation."""
         self._forecast_updated_at = None
+        self._dmi_backoff_until = None
         self._prices_updated_at = None
+        self._prices_backoff_until = None
         await self.async_request_refresh()
 
     async def _async_update_data(self) -> ControlDecision | None:
@@ -550,16 +604,60 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
         forecast = await self._async_refresh_dmi(now)
         prices = await self._async_refresh_prices(now)
 
-        indoor_temp = self._read_indoor_temperature()
-        if indoor_temp is None:
-            _LOGGER.warning(
-                "No valid indoor temperature readings available for %s", self.name_label
-            )
-            return self.data
-
         outdoor_temp = self._read_outdoor_temperature()
         next_heating_start, current_heating_end = self._read_schedule_window()
         config = self.build_controller_config()
+
+        indoor_temp = self._read_indoor_temperature()
+        indoor_estimated = False
+        offline_minutes = 0
+
+        if indoor_temp is not None:
+            self._last_valid_indoor_temp = indoor_temp
+            self._last_valid_indoor_time = now
+            self._estimated_indoor_temp = None
+            self._last_estimate_time = None
+        else:
+            # Bridge wireless indoor sensor dropouts with our learned ML thermal model
+            if (
+                self._last_valid_indoor_temp is not None
+                and self._last_valid_indoor_time is not None
+            ):
+                offline_hours = (now - self._last_valid_indoor_time).total_seconds() / 3600.0
+                if offline_hours <= MAX_SENSOR_ESTIMATION_HOURS:
+                    prev_est = (
+                        self._estimated_indoor_temp
+                        if self._estimated_indoor_temp is not None
+                        else self._last_valid_indoor_temp
+                    )
+                    ref_t = self._last_estimate_time or self._last_valid_indoor_time
+                    dt_est_h = max(0.0, (now - ref_t).total_seconds() / 3600.0)
+                    indoor_temp = estimate_indoor_during_outage(
+                        last_indoor_temp=prev_est,
+                        dt_hours=dt_est_h,
+                        config=config,
+                        state=self.controller_state,
+                        forecast=forecast,
+                        now=now,
+                        measured_outdoor_temp=outdoor_temp,
+                    )
+                    self._estimated_indoor_temp = indoor_temp
+                    self._last_estimate_time = now
+                    indoor_estimated = True
+                    offline_minutes = int(round(offline_hours * 60.0))
+                    _LOGGER.warning(
+                        "Indoor sensor offline for %d min for %s; using ML-estimated %.2f °C",
+                        offline_minutes,
+                        self.name_label,
+                        indoor_temp,
+                    )
+
+            if indoor_temp is None:
+                _LOGGER.warning(
+                    "No valid indoor temperature readings available for %s",
+                    self.name_label,
+                )
+                return self.data
 
         decision = evaluate_control(
             now=now,
@@ -572,6 +670,8 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             next_heating_start=next_heating_start,
             current_heating_end=current_heating_end,
             allow_learning=(self.enabled and not self.dry_run),
+            indoor_sensor_estimated=indoor_estimated,
+            indoor_sensor_offline_minutes=offline_minutes,
         )
         await self._async_save_learned_state()
 

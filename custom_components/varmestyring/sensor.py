@@ -40,6 +40,13 @@ SENSORS: tuple[VarmestyringSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         value_fn=lambda _c, d: d.indoor_temperature,
+        attrs_fn=lambda _c, d: {
+            "sensor_status": (
+                "estimated_sensor_offline" if d.indoor_sensor_estimated else "ok"
+            ),
+            "estimated": d.indoor_sensor_estimated,
+            "offline_minutes": d.indoor_sensor_offline_minutes,
+        },
     ),
     VarmestyringSensorDescription(
         key="recommended_setpoint",

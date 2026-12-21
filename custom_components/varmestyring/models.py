@@ -177,3 +177,5 @@ class ControlDecision:
     weather: WeatherContext = field(default_factory=WeatherContext)
     price: PriceContext = field(default_factory=PriceContext)
     mpc: MpcContext = field(default_factory=MpcContext)
+    indoor_sensor_estimated: bool = False
+    indoor_sensor_offline_minutes: int = 0

@@ -130,8 +130,9 @@ EMITTER_PRESETS: dict[str, dict[str, float]] = {
 
 # Update cadences
 CONTROL_UPDATE_INTERVAL_MINUTES = 15
-DMI_CACHE_MINUTES = 60
+DMI_CACHE_MINUTES = 120  # HARMONIE DINI updates every 3h; 2h cache avoids DMI 429s
 PRICES_CACHE_MINUTES = 60
+MAX_SENSOR_ESTIMATION_HOURS = 18.0  # Max duration to bridge indoor sensor dropouts with ML model
 
 # External API base URLs
 DMI_EDR_COLLECTION_URL = (

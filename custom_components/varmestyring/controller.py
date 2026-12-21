@@ -554,6 +554,71 @@ def _update_adaptive_weather_gains(
         state.solar_samples += 1
 
 
+def estimate_indoor_during_outage(
+    *,
+    last_indoor_temp: float,
+    dt_hours: float,
+    config: ControllerConfig,
+    state: ControllerState,
+    forecast: list[WeatherPoint],
+    now: datetime,
+    measured_outdoor_temp: float | None = None,
+) -> float:
+    """Propagate indoor temperature using the learned ML model during sensor dropouts.
+
+    Keeps setback, morning pre-heat, DMI feedforward, and spot-price shifting
+    running smoothly even if a wireless BLE/Zigbee room sensor drops offline.
+    """
+    dt = clamp(dt_hours, 0.0, 1.5)
+    if dt <= 0.0:
+        return last_indoor_temp
+
+    if not isinstance(state.thermal_model, ThermalModelRLS):
+        prior = default_prior_theta(
+            exposed_dir_deg=config.exposed_wind_direction_deg,
+            exposed_half_width_deg=config.exposed_wind_half_width_deg,
+            exposed_multiplier=config.exposed_wind_multiplier,
+        )
+        state.thermal_model = ThermalModelRLS(theta=list(prior), prior=list(prior))
+
+    weather_ctx = summarize_weather(
+        forecast=forecast,
+        now=now,
+        lookahead_hours=config.lookahead_hours,
+        measured_outdoor_temp=measured_outdoor_temp,
+        exposed_wind_direction_deg=config.exposed_wind_direction_deg,
+        exposed_wind_half_width_deg=config.exposed_wind_half_width_deg,
+    )
+    outdoor_now = (
+        weather_ctx.outdoor_temp_now
+        if weather_ctx.outdoor_temp_now is not None
+        else 5.0
+    )
+    wind_ms = weather_ctx.wind_ms_avg if weather_ctx.wind_ms_avg is not None else 3.0
+    solar_wm2 = weather_ctx.solar_wm2_avg if weather_ctx.solar_wm2_avg is not None else 0.0
+
+    if state.last_written_setpoint is not None:
+        if config.control_mode == CONTROL_MODE_HEATING_CURVE:
+            u_applied = (
+                state.last_written_setpoint - config.base_heating_curve
+            ) / max(0.01, config.curve_per_degree)
+        else:
+            u_applied = state.last_written_setpoint - config.target_temperature
+    else:
+        u_applied = 0.0
+
+    predicted = state.thermal_model.predict_next_temp(
+        indoor_temp=last_indoor_temp,
+        control_u=clamp(u_applied, -config.max_offset, config.max_offset),
+        outdoor_temp=outdoor_now,
+        solar_wm2=solar_wm2,
+        wind_ms=wind_ms,
+        wind_dir_deg=weather_ctx.wind_dir_deg_avg,
+        dt_hours=dt,
+    )
+    return round(clamp(predicted, 15.0, 26.0), 2)
+
+
 def evaluate_control(
     *,
     now: datetime,
@@ -566,6 +631,8 @@ def evaluate_control(
     next_heating_start: datetime | None = None,
     current_heating_end: datetime | None = None,
     allow_learning: bool = True,
+    indoor_sensor_estimated: bool = False,
+    indoor_sensor_offline_minutes: int = 0,
     force_write: bool = False,
 ) -> ControlDecision:
     """Run one complete control step and update `state` in place."""
@@ -694,6 +761,9 @@ def evaluate_control(
     else:
         price_offset = regular_price_offset
 
+    # Never adapt ML/weather gains or wind up PI integral on synthetic/estimated readings
+    effective_allow_learning = allow_learning and not indoor_sensor_estimated
+
     # 5b. Online adaptive learning from actual house thermal response
     _update_adaptive_weather_gains(
         now=now,
@@ -709,7 +779,7 @@ def evaluate_control(
         price_offset=price_offset,
         config=config,
         state=state,
-        allow_learning=allow_learning,
+        allow_learning=effective_allow_learning,
     )
 
     # Re-read updated effective gains for transparent telemetry
@@ -762,7 +832,12 @@ def evaluate_control(
         price_offset > 0.2 and effective_error < 0
     )
 
-    if not saturated_high and not saturated_low and not price_opposing:
+    if (
+        not indoor_sensor_estimated
+        and not saturated_high
+        and not saturated_low
+        and not price_opposing
+    ):
         state.integral = tentative_i
 
     i_term = state.integral
@@ -784,7 +859,7 @@ def evaluate_control(
 
     # 7a. Online RLS training step using previous tick's (state, action, weather) -> observed dT/dt
     if (
-        allow_learning
+        effective_allow_learning
         and config.enable_adaptive_learning
         and state.prev_indoor_temp is not None
         and state.prev_features is not None
@@ -899,36 +974,41 @@ def evaluate_control(
             write_reason = "rate_limited"
 
     # Snapshot current features for the next tick's RLS thermal model update
-    active_setpoint = (
-        recommended_setpoint
-        if (should_write and allow_learning) or state.last_written_setpoint is None
-        else state.last_written_setpoint
-    )
-    if config.control_mode == CONTROL_MODE_HEATING_CURVE:
-        u_for_next = (active_setpoint - config.base_heating_curve) / max(
-            0.01, config.curve_per_degree
-        )
+    # (clear snapshot when indoor reading is estimated so RLS never trains on synthetic transitions)
+    if indoor_sensor_estimated:
+        state.prev_indoor_temp = None
+        state.prev_features = None
     else:
-        u_for_next = active_setpoint - effective_target
+        active_setpoint = (
+            recommended_setpoint
+            if (should_write and allow_learning) or state.last_written_setpoint is None
+            else state.last_written_setpoint
+        )
+        if config.control_mode == CONTROL_MODE_HEATING_CURVE:
+            u_for_next = (active_setpoint - config.base_heating_curve) / max(
+                0.01, config.curve_per_degree
+            )
+        else:
+            u_for_next = active_setpoint - effective_target
 
-    cur_outdoor = (
-        weather_ctx.outdoor_temp_now
-        if weather_ctx.outdoor_temp_now is not None
-        else 5.0
-    )
-    cur_wind = weather_ctx.wind_ms_avg if weather_ctx.wind_ms_avg is not None else 0.0
-    cur_solar = weather_ctx.solar_wm2_avg if weather_ctx.solar_wm2_avg is not None else 0.0
-    state.prev_indoor_temp = indoor_temperature
-    state.prev_wind_ms = cur_wind
-    state.prev_wind_dir_deg = weather_ctx.wind_dir_deg_avg
-    state.prev_features = build_feature_vector(
-        control_u=u_for_next,
-        indoor_temp=indoor_temperature,
-        outdoor_temp=cur_outdoor,
-        solar_wm2=cur_solar,
-        wind_ms=cur_wind,
-        wind_dir_deg=weather_ctx.wind_dir_deg_avg,
-    )
+        cur_outdoor = (
+            weather_ctx.outdoor_temp_now
+            if weather_ctx.outdoor_temp_now is not None
+            else 5.0
+        )
+        cur_wind = weather_ctx.wind_ms_avg if weather_ctx.wind_ms_avg is not None else 0.0
+        cur_solar = weather_ctx.solar_wm2_avg if weather_ctx.solar_wm2_avg is not None else 0.0
+        state.prev_indoor_temp = indoor_temperature
+        state.prev_wind_ms = cur_wind
+        state.prev_wind_dir_deg = weather_ctx.wind_dir_deg_avg
+        state.prev_features = build_feature_vector(
+            control_u=u_for_next,
+            indoor_temp=indoor_temperature,
+            outdoor_temp=cur_outdoor,
+            solar_wm2=cur_solar,
+            wind_ms=cur_wind,
+            wind_dir_deg=weather_ctx.wind_dir_deg_avg,
+        )
 
     return ControlDecision(
         timestamp=now,
@@ -951,4 +1031,6 @@ def evaluate_control(
         weather=weather_ctx,
         price=price_ctx,
         mpc=mpc_ctx,
+        indoor_sensor_estimated=indoor_sensor_estimated,
+        indoor_sensor_offline_minutes=indoor_sensor_offline_minutes,
     )

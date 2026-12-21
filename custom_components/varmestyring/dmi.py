@@ -220,34 +220,35 @@ def select_parameters_from_metadata(
 class DmiForecastClient:
     """Async client for DMI HARMONIE DINI EDR position forecasts."""
 
+    # Known live HARMONIE DINI parameter names (avoids extra metadata call burst -> fewer 429s)
+    DEFAULT_PARAMS: tuple[str, str | None, str | None, str | None] = (
+        "temperature-2m",
+        "wind-speed-10m",
+        "downward-short-wave-radiation-flux-instant",
+        "wind-dir-10m",
+    )
+
     def __init__(self, fetcher: JsonFetcher) -> None:
         self._fetcher = fetcher
-        self._cached_params: tuple[str, str | None, str | None, str | None] | None = None
-        self._params_fetched_at: datetime | None = None
+        self._cached_params: tuple[str, str | None, str | None, str | None] = (
+            self.DEFAULT_PARAMS
+        )
+        self._params_discovered: bool = False
 
-    async def _resolve_parameters(
-        self, now: datetime
-    ) -> tuple[str, str | None, str | None, str | None]:
-        """Discover valid EDR parameter names from collection metadata (cached 24h)."""
-        if (
-            self._cached_params is not None
-            and self._params_fetched_at is not None
-            and (now - self._params_fetched_at) < timedelta(hours=24)
-        ):
-            return self._cached_params
-
+    async def _discover_parameters(self) -> tuple[str, str | None, str | None, str | None]:
+        """Fallback metadata discovery only if default HARMONIE parameter names fail."""
         try:
             meta = await self._fetcher(DMI_EDR_COLLECTION_URL, None)
             self._cached_params = select_parameters_from_metadata(meta)
-            self._params_fetched_at = now
-            _LOGGER.debug("Resolved DMI HARMONIE parameters: %s", self._cached_params)
+            self._params_discovered = True
+            _LOGGER.debug("Discovered DMI HARMONIE parameters: %s", self._cached_params)
             return self._cached_params
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning(
-                "Could not fetch DMI collection metadata (%s); using default parameter names",
+                "Could not fetch DMI collection metadata (%s); keeping defaults",
                 err,
             )
-            return (TEMP_CANDIDATES[0], WIND_CANDIDATES[0], None, WIND_DIR_CANDIDATES[0])
+            return self._cached_params
 
     async def async_fetch_forecast(
         self,
@@ -256,11 +257,9 @@ class DmiForecastClient:
         now: datetime | None = None,
         horizon_hours: int = 36,
     ) -> list[WeatherPoint]:
-        """Fetch hourly forecast for the given WGS84 coordinates."""
+        """Fetch hourly forecast for the given WGS84 coordinates in a single request."""
         ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        temp_param, wind_param, solar_param, wind_dir_param = (
-            await self._resolve_parameters(ref_now)
-        )
+        temp_param, wind_param, solar_param, wind_dir_param = self._cached_params
 
         param_list = [
             p for p in (temp_param, wind_param, wind_dir_param, solar_param) if p
@@ -277,7 +276,25 @@ class DmiForecastClient:
             "datetime": f"{start_iso}/{end_iso}",
         }
 
-        payload = await self._fetcher(DMI_EDR_POSITION_URL, query)
+        try:
+            payload = await self._fetcher(DMI_EDR_POSITION_URL, query)
+        except Exception as err:  # noqa: BLE001
+            # Only probe collection metadata on 400/404 (parameter rename), never on 429 rate-limit!
+            status = getattr(err, "status", None)
+            if status in (400, 404) and not self._params_discovered:
+                temp_param, wind_param, solar_param, wind_dir_param = (
+                    await self._discover_parameters()
+                )
+                param_list = [
+                    p
+                    for p in (temp_param, wind_param, wind_dir_param, solar_param)
+                    if p
+                ]
+                query["parameter-name"] = ",".join(param_list)
+                payload = await self._fetcher(DMI_EDR_POSITION_URL, query)
+            else:
+                raise
+
         return parse_coverage_json(
             payload=payload,
             temp_param=temp_param,

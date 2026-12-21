@@ -8,7 +8,10 @@ import time
 
 import pytest
 
-from custom_components.varmestyring.controller import evaluate_control
+from custom_components.varmestyring.controller import (
+    estimate_indoor_during_outage,
+    evaluate_control,
+)
 from custom_components.varmestyring.ml_mpc import (
     ThermalModelRLS,
     build_feature_vector,
@@ -210,3 +213,68 @@ def test_controller_blends_ml_mpc_as_model_trains() -> None:
     assert last_dec.mpc.model_confidence > 0.5
     assert last_dec.mpc.blend_weight > 0.4
     assert -cfg.max_offset <= last_dec.total_offset <= cfg.max_offset
+
+
+def test_sensor_outage_ml_estimation_keeps_controlling_without_corrupting_learning() -> None:
+    cfg = ControllerConfig(
+        target_temperature=20.5,
+        max_offset=3.5,
+        enable_adaptive_learning=True,
+        enable_ml_mpc=True,
+        enable_price_optimization=False,
+    )
+    state = ControllerState(integral=0.25)
+    weather = [
+        WeatherPoint(
+            timestamp=BASE_TIME + timedelta(hours=h),
+            temperature_c=2.0,
+            wind_speed_ms=9.0,
+            wind_direction_deg=180.0,
+            solar_radiation_wm2=0.0,
+        )
+        for h in range(24)
+    ]
+
+    # First normal tick seeds prev_features and thermal_model
+    d0 = evaluate_control(
+        now=BASE_TIME,
+        indoor_temperature=21.5,
+        config=cfg,
+        state=state,
+        forecast=weather,
+        prices=[],
+        allow_learning=True,
+    )
+    assert d0.indoor_sensor_estimated is False
+    samples_before = state.thermal_model.samples
+    integral_before = state.integral
+
+    # Sensor goes offline -> estimate indoor temp over 30 min and evaluate
+    t_outage = BASE_TIME + timedelta(minutes=30)
+    est = estimate_indoor_during_outage(
+        last_indoor_temp=21.5,
+        dt_hours=0.5,
+        config=cfg,
+        state=state,
+        forecast=weather,
+        now=t_outage,
+    )
+    assert 20.0 <= est <= 22.0
+
+    d1 = evaluate_control(
+        now=t_outage,
+        indoor_temperature=est,
+        config=cfg,
+        state=state,
+        forecast=weather,
+        prices=[],
+        allow_learning=True,
+        indoor_sensor_estimated=True,
+        indoor_sensor_offline_minutes=30,
+    )
+    # Keeps producing valid control decisions while freezing PI integral & RLS learning
+    assert d1.indoor_sensor_estimated is True
+    assert d1.indoor_sensor_offline_minutes == 30
+    assert state.integral == integral_before
+    assert state.thermal_model.samples == samples_before
+    assert state.prev_features is None
