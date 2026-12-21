@@ -290,7 +290,7 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
     ) -> dict[str, Any]:
         """Perform an HTTP GET returning JSON using HA's shared aiohttp session."""
         timeout = aiohttp.ClientTimeout(total=20)
-        headers = {"User-Agent": "Varmestyring-HA/2.0.2"}
+        headers = {"User-Agent": "Varmestyring-HA/2.0.3"}
         async with self._session.get(
             url, params=params, headers=headers, timeout=timeout
         ) as resp:
@@ -337,7 +337,7 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
                 _LOGGER.warning(
                     "Failed to fetch DMI forecast (using %d cached points): %s",
                     len(self._cached_forecast),
-                    err,
+                    err or repr(err),
                 )
         return self._cached_forecast
 
@@ -536,6 +536,18 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
         st.solar_samples = int(saved.get("solar_samples", 0))
         if isinstance(saved.get("thermal_model"), dict):
             st.thermal_model = ThermalModelRLS.from_dict(saved["thermal_model"])
+        if saved.get("last_valid_indoor_temp") is not None and saved.get(
+            "last_valid_indoor_time"
+        ):
+            try:
+                parsed_t = dt_util.parse_datetime(str(saved["last_valid_indoor_time"]))
+                if parsed_t is not None:
+                    if parsed_t.tzinfo is None:
+                        parsed_t = parsed_t.replace(tzinfo=timezone.utc)
+                    self._last_valid_indoor_temp = float(saved["last_valid_indoor_temp"])
+                    self._last_valid_indoor_time = parsed_t.astimezone(timezone.utc)
+            except (ValueError, TypeError):
+                pass
         self._last_saved_learning_sig = self._learning_signature()
         _LOGGER.debug("Loaded persisted Varmestyring learned state")
 
@@ -550,6 +562,12 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             st.baseline_wind_samples,
             st.solar_samples,
             tm_samples,
+            round(self._last_valid_indoor_temp, 2)
+            if self._last_valid_indoor_temp is not None
+            else None,
+            self._last_valid_indoor_time.strftime("%Y-%m-%dT%H:%M")
+            if self._last_valid_indoor_time is not None
+            else None,
         )
 
     async def _async_save_learned_state(self) -> None:
@@ -565,6 +583,12 @@ class VarmestyringCoordinator(DataUpdateCoordinator[ControlDecision | None]):
             "exposed_wind_samples": st.exposed_wind_samples,
             "baseline_wind_samples": st.baseline_wind_samples,
             "solar_samples": st.solar_samples,
+            "last_valid_indoor_temp": self._last_valid_indoor_temp,
+            "last_valid_indoor_time": (
+                self._last_valid_indoor_time.isoformat()
+                if self._last_valid_indoor_time is not None
+                else None
+            ),
         }
         if isinstance(st.thermal_model, ThermalModelRLS):
             payload["thermal_model"] = st.thermal_model.to_dict()
